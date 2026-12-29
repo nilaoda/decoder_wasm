@@ -19,6 +19,11 @@ function plot(canvas, key) {
 }
 
 export function showPerformance(stats = {}) {
+  dom.frameTiming.hidden = stats.frameCopyMs == null
+  if (!dom.frameTiming.hidden) {
+    const render = stats.renderSubmitMs?.toFixed(2) ?? '—'
+    dom.frameTiming.textContent = `每帧平均 · 画面复制 ${stats.frameCopyMs.toFixed(2)} ms · 渲染提交 ${render} ms`
+  }
   dom.decodeRate.textContent = stats.decodeFps?.toFixed(1) ?? '—'
   dom.renderRate.textContent = stats.renderedFps?.toFixed(1) ?? '—'
   dom.rateUnit.textContent = stats.deinterlaced ? '场/s' : 'fps'
@@ -141,7 +146,7 @@ export function showComparison(results) {
   dom.comparison.hidden = !results.length
   if (!results.length) return
   const heading = document.createElement('h3')
-  heading.textContent = 'AVS2 完整解码吞吐'
+  heading.textContent = 'AVS2 解码吞吐 / 纯解码（fps）'
   dom.comparison.append(heading)
   const max = Math.max(1, ...results.map(r => r.fps))
   for (const result of results) {
@@ -149,7 +154,7 @@ export function showComparison(results) {
     row.className = 'compare-bar'
     const bar = document.createElement('span')
     bar.style.width = (100 * result.fps / max) + '%'
-    row.append(result.threads + ' 线程', bar, result.fps.toFixed(1) + ' fps')
+    row.append(result.threads + ' 线程', bar, `${result.fps.toFixed(1)} / ${result.rawFps.toFixed(1)}`)
     dom.comparison.append(row)
   }
 }

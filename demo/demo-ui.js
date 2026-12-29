@@ -177,13 +177,17 @@ export function renderVideoBenchmarkResult(result) {
       ? `${codecLabel(result.codec)} · ${result.avs2Label || (result.singleThread ? '单线程' : `${result.threads} 线程`)}`
       : codecLabel(result.codec)],
     ['输入 / 输出帧', `${result.inputFrames} / ${result.outputFrames}`],
-    ['纯解码耗时', `${result.decodeMs.toFixed(1)} ms`],
+    ['解码及整理耗时', `${result.decodeMs.toFixed(1)} ms`],
     ['解码速度', `${result.fps.toFixed(1)} fps`],
     ['相对实时', `${result.realtimeMultiple.toFixed(2)} ×（源约 ${result.sourceFps.toFixed(1)} fps）`],
     ['画面', result.width ? `${result.width}×${result.height} · ${result.bitDepth}-bit` : '无输出帧'],
     ['WASM 堆内存', `${(result.heapBytes / 1048576).toFixed(1)} MB`],
     ['提取信息', `解复用 ${result.extractMs.toFixed(0)} ms · 读取 ${formatBytes(result.bytesRead)}（不计入解码耗时）`],
   ]
+  if (result.rawFps != null) rows.push(['纯解码速度', `${result.rawFps.toFixed(1)} fps`])
+  if (result.copyMs != null && result.outputFrames) {
+    rows.push(['画面复制', `${(result.copyMs / result.outputFrames).toFixed(2)} ms / 帧`])
+  }
   createMetricCard(dom.benchVideoResult, `视频解码 · ${codecLabel(result.codec)}`, rows)
 }
 

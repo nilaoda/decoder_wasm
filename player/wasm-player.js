@@ -24,6 +24,14 @@ const FALLBACK_FRAME_TICKS = {
   avs2: 1800, // 50 fps
 }
 
+export function autoAvs2Threads() {
+  const cores = navigator.hardwareConcurrency || 4
+  if (cores <= 2) return cores
+  if (cores <= 4) return 2
+  if (cores < 8) return 4
+  return cores < 12 ? 6 : 8
+}
+
 function videoDecoderKind(videoCodec) {
   if (videoCodec === 'avs2') return 'avs2'
   if (videoCodec === 'mpeg2') return 'mpeg2'
@@ -192,6 +200,10 @@ export class WasmPlayer {
       audioBytes: 0,
       intervalFrames: 0,
       intervalDecodeMs: 0,
+      intervalCopyMs: 0,
+      intervalRenderMs: 0,
+      intervalRenders: 0,
+      wakeVideo: null,
     }
     this.active = session
     if (live) {
@@ -226,6 +238,7 @@ export class WasmPlayer {
           })
           const ready = await session.videoWorker.ready
           session.singleThread = Boolean(ready.info.singleThread)
+          session.pooled = Boolean(ready.info.pooled)
           if (session.singleThread) session.threads = 1
         }
         try {
@@ -340,6 +353,7 @@ export class WasmPlayer {
     } else {
       session.statsLastAt = 0
       session.live?.resume()
+      session.wakeVideo?.()
       session.ctx.resume().catch(() => {})
     }
     this.onState?.({
@@ -406,6 +420,7 @@ export class WasmPlayer {
         session.controller.signal.throwIfAborted()
         const block = bytes.subarray(i, i + READ_CHUNK_SIZE)
         session.parser.push(block)
+        if (session.videoEsQueue.length) session.wakeVideo?.()
         session.bytesRead += block.length
         if (block.length === READ_CHUNK_SIZE) await sleep(0)
       }
@@ -420,10 +435,12 @@ export class WasmPlayer {
     if (session.pushing) throw new Error('Await the previous push first')
     session.parser.flush()
     session.readerDone = true
+    session.wakeVideo?.()
   }
 
   #resetTimeline(session) {
     session.generation++
+    session.wakeVideo?.()
     session.videoEsQueue.length = 0
     session.audioEsQueue.length = 0
     session.displayQueue.length = 0
@@ -458,6 +475,7 @@ export class WasmPlayer {
       if (response.audio) response.audio.pts = item.pts
       return response
     } catch (error) {
+      if (generation !== session.generation) return null
       if (!session.live || session.stopped || !Number.isInteger(error.code)) throw error
       session.live.discontinuity()
       return null
@@ -466,23 +484,34 @@ export class WasmPlayer {
 
   #runVideoPump(session) {
     // Threaded AVS2 delivers groups of pictures in bursts around GOP boundaries.
-    const queueLimit = session.videoCodec === 'avs2' && !session.singleThread ? 6 : MAX_DISPLAY_QUEUE
+    const threaded = session.videoCodec === 'avs2' && !session.singleThread
+    const queueLimit = threaded ? 6 : MAX_DISPLAY_QUEUE
+    const pending = []
     const run = async () => {
       try {
         while (!session.stopped) {
-          if (session.paused && session.lastFrame) {
-            await sleep(20)
-            continue
-          }
-          if (session.displayQueue.length >= queueLimit) {
-            await sleep(5)
-            continue
-          }
-          if (session.videoEsQueue.length === 0) {
-            if (session.readerDone) {
-              break
+          // The Worker processes requests in order. Keep it fed while the main
+          // thread renders, but drain outstanding work before a reset or EOF.
+          const canAdvance = !(session.paused && session.lastFrame)
+            && session.displayQueue.length + pending.length < queueLimit
+          const canSend = canAdvance && session.videoEsQueue.length
+            && pending.length < (threaded ? 3 : 1)
+            && (!pending.length || (session.videoWorker.generation ?? 0) === session.generation)
+          if (!canSend) {
+            if (pending.length) {
+              const { generation, result } = pending.shift()
+              const response = await result
+              if (!response || session.stopped || generation !== session.generation) continue
+              session.videoBytes = response.heapBytes
+              session.intervalFrames += response.frames.length
+              session.intervalDecodeMs += response.decodeMs
+              session.intervalCopyMs += response.copyMs ?? 0
+              for (const frame of response.frames) this.#enqueueDecodedFrame(session, frame)
+              continue
             }
-            await sleep(5)
+            if (canAdvance && session.readerDone && !session.videoEsQueue.length) break
+            await new Promise(resolve => { session.wakeVideo = resolve })
+            session.wakeVideo = null
             continue
           }
           const item = session.videoEsQueue.shift()
@@ -498,17 +527,10 @@ export class WasmPlayer {
               )
             }
           }
-          const response = await this.#decode(session, 'video', item)
-          if (!response) continue
-          if (session.stopped) {
-            return
-          }
-          session.videoBytes = response.heapBytes
-          session.intervalFrames += response.frames.length
-          session.intervalDecodeMs += response.decodeMs
-          for (const frame of response.frames) {
-            this.#enqueueDecodedFrame(session, frame)
-          }
+          const result = this.#decode(session, 'video', item).catch(error => {
+            if (!session.stopped) this.#fail(session, error)
+          })
+          pending.push({ generation: session.generation, result })
         }
         if (session.stopped) {
           return
@@ -552,6 +574,7 @@ export class WasmPlayer {
       frameTimestamp = fallbackTimestamp
     }
     if (session.seekTargetPts !== null && frameTimestamp < session.seekTargetPts) {
+      if (session.pooled) session.videoWorker.recycle(frame)
       return
     }
     session.lastVideoTimestamp = frameTimestamp
@@ -762,16 +785,28 @@ export class WasmPlayer {
         // AudioContext advances in blocks. A second frame that just became
         // due can wait one refresh instead of displacing the first one.
         if (currentTicks - session.displayQueue[0].timestamp < DROP_GRACE_TICKS) break
+        if (session.pooled && presentationToRender.frame !== session.lastFrame
+          && presentationToRender.frame !== session.displayQueue[0].frame) {
+          session.videoWorker.recycle(presentationToRender.frame)
+        }
         session.droppedFrames += 1
       }
       presentationToRender = session.displayQueue.shift()
     }
     if (presentationToRender !== null) {
+      const started = performance.now()
       this.renderer.render(presentationToRender.frame, {
         deinterlace: presentationToRender.deinterlace,
         field: presentationToRender.field,
       })
+      session.intervalRenderMs += performance.now() - started
+      session.intervalRenders++
       const frame = presentationToRender.frame
+      // Keep the last displayed picture available for pause and redraw.
+      if (session.pooled && session.lastFrame && session.lastFrame !== frame) {
+        session.videoWorker.recycle(session.lastFrame)
+      }
+      session.wakeVideo?.()
       if (!session.lastFrame || session.lastFrame.width !== frame.width || session.lastFrame.height !== frame.height) {
         this.#mediaInfo(session, {
           width: frame.width, height: frame.height, bitDepth: frame.bitDepth,
@@ -849,6 +884,8 @@ export class WasmPlayer {
     this.onStats?.({
       audioOnly: session.audioOnly,
       decodeFps: session.intervalDecodeMs > 0 ? 1000 * session.intervalFrames / session.intervalDecodeMs : null,
+      frameCopyMs: session.pooled && session.intervalFrames ? session.intervalCopyMs / session.intervalFrames : null,
+      renderSubmitMs: session.intervalRenders ? session.intervalRenderMs / session.intervalRenders : null,
       heapBytes: session.videoBytes + session.audioBytes,
       sourceFps: session.ptsSamples.length > 1 ? 90000 / session.frameDurationTicks : null,
       interlaced: frame?.interlaced,
@@ -876,6 +913,9 @@ export class WasmPlayer {
     })
     session.intervalFrames = 0
     session.intervalDecodeMs = 0
+    session.intervalCopyMs = 0
+    session.intervalRenderMs = 0
+    session.intervalRenders = 0
   }
 
   #fail(session, error) {
@@ -896,6 +936,7 @@ export class WasmPlayer {
 
   #cleanupSession(session) {
     session.controller.abort()
+    session.wakeVideo?.()
     session.scheduledSources.clear()
     try {
       session.videoWorker?.close()

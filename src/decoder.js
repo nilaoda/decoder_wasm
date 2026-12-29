@@ -38,17 +38,21 @@ async function loadModule(codec, moduleOptions, singleThread) {
   }
 }
 
-function drainAvs2(decoder, flushing) {
+function drainAvs2(decoder, flushing, copyFrame) {
   const frames = []
   for (;;) {
     const frame = flushing ? decoder.flush() : decoder.receive()
     if (!frame) return frames
-    decoder.release()
-    frames.push(frame)
+    try {
+      // Worker output must own its pixels before davs2 reuses the picture.
+      frames.push(copyFrame ? copyFrame(frame) : frame)
+    } finally {
+      decoder.release()
+    }
   }
 }
 
-function wrapDecoder(codec, decoder) {
+function wrapDecoder(codec, decoder, copyFrame) {
   let closed = false
   let flushed = false
 
@@ -66,7 +70,7 @@ function wrapDecoder(codec, decoder) {
       }
       if (codec === 'avs2') {
         if (!flushing) decoder.send(data, pts)
-        return drainAvs2(decoder, flushing)
+        return drainAvs2(decoder, flushing, copyFrame)
       }
       return flushing ? decoder.flush() : decoder.send(data, pts)
     } catch (cause) {
@@ -100,10 +104,10 @@ export async function loadDecoder(codec, { moduleOptions = {}, singleThread = fa
     return {
       module: loaded.module,
       singleThread: useSingle,
-      createDecoder() {
+      createDecoder({ copyAvs2Frame } = {}) {
         try {
-          const decoder = loaded.createDecoder({ ...options, copyFrames: true })
-          return wrapDecoder(codec, decoder)
+          const decoder = loaded.createDecoder({ ...options, copyFrames: !copyAvs2Frame })
+          return wrapDecoder(codec, decoder, copyAvs2Frame)
         } catch (cause) {
           throw new DecoderError(codec, 'create', cause)
         }

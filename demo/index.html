@@ -108,11 +108,12 @@
             <div title="音视频解码 Worker 的 WASM 线性内存总量"><dt>WASM 内存</dt><dd><b id="heap">—</b> MiB</dd></div>
             <div><dt>显示队列</dt><dd><b id="queue">—</b> <span id="queueUnit">帧</span></dd></div>
           </dl>
+          <p id="frameTiming" hidden title="每帧平均耗时。渲染提交包括纹理上传和绘制调用，不含 GPU 异步执行时间。"></p>
         </section>
       </div>
       <section id="benchmarkPage" hidden>
-        <h2><i data-icon="bars"></i>纯解码性能测试</h2>
-        <p>仅统计 WASM 解码耗时，排除模块加载、TS 解复用和渲染时间。</p>
+        <h2><i data-icon="bars"></i>解码性能测试</h2>
+        <p>解码吞吐包含画面整理，排除模块加载、TS 解复用和渲染。AVS2 会额外测试不复制画面的纯解码速度。</p>
         <button class="secondary" id="benchOpen" data-open><i data-icon="folder"></i>打开文件</button>
         <label id="compareRow" hidden><input type="checkbox" id="compareThreads"> 对比 AVS2 解码线程（1 / 2 / 4 / 6 / 8）</label>
         <div class="bench-controls">
@@ -171,9 +172,10 @@
             <label class="field">
               <span>AVS2 线程</span>
               <select id="threadsSelect" disabled>
+                <option value="auto" selected>自动</option>
                 <option value="1">1</option>
                 <option value="2">2</option>
-                <option value="4" selected>4</option>
+                <option value="4">4</option>
                 <option value="6">6</option>
                 <option value="8">8</option>
               </select>

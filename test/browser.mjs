@@ -96,6 +96,33 @@ test('Offline WASM playback renders video, seeks, stops and releases its workers
   assert.deepEqual(errors, [])
 })
 
+test('Threaded AVS2 playback recycles pictures across pause and resume', {
+  skip: !process.env.AVS2_SAMPLE_TS && 'set AVS2_SAMPLE_TS to a playable recording',
+  timeout: 45000,
+}, async t => {
+  const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
+  await page.goto(url)
+  await page.setInputFiles('#fileInput', process.env.AVS2_SAMPLE_TS)
+  await page.waitForFunction(() => !document.querySelector('#threadsSelect').disabled)
+  assert.equal(await page.inputValue('#threadsSelect'), 'auto')
+  await page.selectOption('#threadsSelect', '4')
+  await page.click('#btnPlay')
+  await page.waitForFunction(() => {
+    const timing = document.querySelector('#frameTiming')
+    return !timing.hidden && !timing.textContent.includes('—')
+  })
+  await page.click('#btnPause')
+  await page.waitForFunction(() => document.querySelector('#btnPause').textContent === '继续')
+  const before = await page.locator('#playerInfo').evaluate(element =>
+    Number(element.textContent.match(/渲染 (\d+)/)[1]))
+  await page.click('#btnPause')
+  await page.waitForFunction(previous => {
+    const current = document.querySelector('#playerInfo').textContent
+    return Number(current.match(/渲染 (\d+)/)?.[1]) > previous + 6
+  }, before)
+  await page.click('#btnStop')
+})
+
 test('MSE lazy loading preserves AAC timestamps across automatic range resumes', { timeout: 40000 }, async t => {
   const ffmpeg = process.env.FFMPEG_BIN || 'ffmpeg'
   const encoders = execFileSync(ffmpeg, ['-hide_banner', '-encoders'], { encoding: 'utf8' })

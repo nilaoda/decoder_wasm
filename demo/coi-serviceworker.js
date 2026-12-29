@@ -78,7 +78,7 @@
 
     function showUpdate(worker) {
       waiting = worker
-      notify('新版本已就绪', '立即更新')
+      if (!applying) notify('新版本已就绪', '立即更新')
       worker.addEventListener('statechange', () => {
         if (worker.state === 'redundant' && waiting === worker) {
           waiting = null
@@ -87,14 +87,35 @@
       })
     }
 
-    update.onclick = () => {
+    update.onclick = async () => {
       if (!waiting) {
         location.reload()
         return
       }
       applying = true
       update.disabled = true
-      waiting.postMessage('apply-update')
+      update.textContent = '正在检查更新…'
+      // A newer build may have arrived while the update prompt was visible.
+      const registration = await workers.ready
+      try {
+        await registration.update()
+      } catch {
+        // Offline: the already installed update is still usable.
+      }
+      const installing = registration.installing
+      if (installing) {
+        await new Promise(resolve => {
+          function check() {
+            if (installing.state === 'installing') return
+            installing.removeEventListener('statechange', check)
+            resolve()
+          }
+          installing.addEventListener('statechange', check)
+          check()
+        })
+      }
+      if (registration.waiting) registration.waiting.postMessage('apply-update')
+      else location.reload()
     }
     workers.addEventListener('message', event => {
       if (event.source === workers.controller && event.data === 'offline-ready') {

@@ -23,6 +23,7 @@ export class DecoderWorkerClient {
     this.worker = new Worker(workerUrl ?? new URL('./decoder-worker.js', import.meta.url), { type: 'module' })
     this.nextId = 1
     this.pending = new Map()
+    this.recycled = []
     this.closed = false
 
     this.worker.onmessage = (event) => {
@@ -68,8 +69,19 @@ export class DecoderWorkerClient {
     this.pending.clear()
   }
 
+  recycle(frame) {
+    if (this.recycled.length < 18) {
+      for (const plane of frame.planes) this.recycled.push(plane.buffer)
+    }
+  }
+
   decode(data, pts = 0) {
     const buffer = toTransferableBuffer(data)
+    if (this.recycled.length) {
+      const recycled = this.recycled
+      this.recycled = []
+      return this.#request({ type: 'decode', data: buffer, pts, recycled }, [buffer, ...recycled])
+    }
     return this.#request({ type: 'decode', data: buffer, pts }, [buffer])
   }
 
@@ -96,6 +108,7 @@ export class DecoderWorkerClient {
       return
     }
     this.closed = true
+    this.recycled.length = 0
     try {
       this.worker.postMessage({ type: 'close' })
     } catch {

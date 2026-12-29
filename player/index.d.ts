@@ -182,6 +182,8 @@ export interface PlayerStats extends MediaInfo {
   droppedFrames: number
   renderedFps: number
   decodeFps: number | null
+  frameCopyMs: number | null
+  renderSubmitMs: number | null
   audioFrames: number
   heapBytes: number
   displayQueue: number

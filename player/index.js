@@ -2,7 +2,7 @@ import { audioCodecs } from '../src/audio-frames.js'
 import { openTsSource } from './source.js'
 import { TsProbe, TsStreamParser, readFirstPesTiming } from './ts-utils.js'
 import { findSeekKeyframe, readTsDuration, resolveSeek } from './ts-seek.js'
-import { WasmPlayer } from './wasm-player.js'
+import { autoAvs2Threads, WasmPlayer } from './wasm-player.js'
 import { YuvRenderer } from './yuv-renderer.js'
 
 export { createDecoder, loadDecoder, DecoderError } from '../src/decoder.js'
@@ -93,7 +93,7 @@ export async function createWasmPlayer(options = {}) {
       engine.renderer = renderer
     }
     const threads = config.threads === 'auto' || config.threads == null
-      ? Math.min(4, navigator.hardwareConcurrency || 4) : config.threads
+      ? autoAvs2Threads() : config.threads
     if (!Number.isInteger(threads) || threads < 1 || threads > 8) throw new RangeError('Expected 1–8 threads')
     params = {
       videoTrack, videoCodec, audioTrack, threads: videoCodec === 'avs2' ? threads : 1,

@@ -14,9 +14,38 @@ function closeDecoder() {
   }
 }
 
+// Buffers change ownership on postMessage. Only reuse planes returned by the
+// renderer, and cap idle storage even when a stream changes resolution.
+const freePlanes = []
+const MAX_FREE_PLANES = 18
+let copyMs = 0
+
+function recycle(buffers) {
+  for (const buffer of buffers) {
+    if (freePlanes.length === MAX_FREE_PLANES) freePlanes.shift()
+    freePlanes.push(buffer)
+  }
+}
+
+function copyPicture(frame) {
+  const started = performance.now()
+  for (const plane of frame.planes) {
+    const source = plane.data
+    const index = freePlanes.findIndex(buffer => buffer.byteLength === source.byteLength)
+    const data = index < 0
+      ? new Uint8Array(source.byteLength)
+      : new Uint8Array(freePlanes.splice(index, 1)[0])
+    // WebGL uses UNPACK_ROW_LENGTH, so keep davs2's stride and copy once.
+    data.set(source)
+    plane.data = data
+  }
+  copyMs += performance.now() - started
+  return frame
+}
+
 function ensureDecoder() {
   if (!decoder) {
-    decoder = loaded.createDecoder()
+    decoder = loaded.createDecoder({ copyAvs2Frame: state.pooled ? copyPicture : undefined })
   }
   return decoder
 }
@@ -121,13 +150,19 @@ async function handleInit(msg) {
   closeDecoder()
   state = null
   loaded = await loadDecoder(msg.kind, msg.options)
-  state = { kind: msg.kind, singleThread: loaded.singleThread }
+  state = {
+    kind: msg.kind,
+    singleThread: loaded.singleThread,
+    pooled: msg.kind === 'avs2' && !loaded.singleThread,
+  }
   if (msg.kind === 'avs2') ensureDecoder()
   return { info: state }
 }
 
 function handleFrames(msg) {
   if (!state) throw new Error('Decoder worker is not initialized')
+  if (msg.recycled) recycle(msg.recycled)
+  copyMs = 0
   const activeDecoder = ensureDecoder()
   const started = performance.now()
   const frames = msg.type === 'flush'
@@ -145,7 +180,26 @@ function handleFrames(msg) {
   }
   const serialize = state.kind === 'avs2' ? serializeAvs2Frame : serializeYuv420Frame
   const result = collectFrames(frames, serialize)
-  return { ...result, heapBytes, decodeMs: performance.now() - started }
+  return { ...result, heapBytes, copyMs: state.pooled ? copyMs : null, decodeMs: performance.now() - started }
+}
+
+function measureRawAvs2(items) {
+  // Count pictures without copying the borrowed planes.
+  const raw = loaded.createDecoder({
+    copyAvs2Frame: frame => ({ pts: frame.pts }),
+  })
+  try {
+    let frames = 0
+    const started = performance.now()
+    for (const item of items) {
+      frames += raw.decode(new Uint8Array(item.data), item.pts ?? 0).length
+    }
+    frames += raw.flush().length
+    const elapsed = performance.now() - started
+    return elapsed > 0 ? 1000 * frames / elapsed : 0
+  } finally {
+    raw.close()
+  }
 }
 
 function handleBenchmark(msg) {
@@ -153,6 +207,7 @@ function handleBenchmark(msg) {
   closeDecoder()
   const activeDecoder = ensureDecoder()
   const items = msg.frames ?? []
+  copyMs = 0
   let outputFrames = 0
   let decodedSamples = 0
   let sampleRate = 0
@@ -164,6 +219,7 @@ function handleBenchmark(msg) {
   function count(frames) {
     for (const frame of frames) {
       outputFrames++
+      if (state.pooled) recycle(frame.planes.map(plane => plane.data.buffer))
       if (frame.pcm) {
         decodedSamples += frame.samples
         sampleRate = frame.sampleRate
@@ -182,7 +238,10 @@ function handleBenchmark(msg) {
   }
   count(activeDecoder.flush())
   const decodeMs = performance.now() - started
+  let rawFps = null
   if (state.kind === 'avs2') {
+    closeDecoder()
+    rawFps = measureRawAvs2(items)
     loaded.module._avs2w_refresh?.()
   }
   const heapBytes = loaded.module.HEAPU8?.byteLength ?? 0
@@ -190,6 +249,8 @@ function handleBenchmark(msg) {
     result: {
       kind: state.kind,
       inputFrames: items.length,
+      rawFps,
+      copyMs: state.pooled ? copyMs : null,
       outputFrames,
       decodeMs,
       decodedSamples,

@@ -3,7 +3,7 @@ import {
   readFirstPesTiming,
   TRACK_KIND_LABELS,
 } from '../player/ts-utils.js'
-import { WasmPlayer } from '../player/wasm-player.js'
+import { autoAvs2Threads, WasmPlayer } from '../player/wasm-player.js'
 import { YuvRenderer } from '../player/yuv-renderer.js'
 import { audioCodecs, createRemuxAudioLoader, isAacTranscodeSupported } from '../player/index.js'
 import { HybridAudioPlayer } from './hybrid-audio-player.js'
@@ -120,8 +120,12 @@ function canUseAvs2Threads() {
   return typeof SharedArrayBuffer !== 'undefined' && window.crossOriginIsolated === true
 }
 
+function selectedThreads() {
+  return dom.threadsSelect.value === 'auto' ? autoAvs2Threads() : Number(dom.threadsSelect.value)
+}
+
 function resolveAvs2PlaybackMode() {
-  const threads = Number(dom.threadsSelect?.value || 4)
+  const threads = selectedThreads()
   const single = !canUseAvs2Threads() || threads === 1
   if (single) {
     const mode = dom.avs2SingleModeSelect?.value || 'auto'
@@ -210,7 +214,7 @@ function updateTrackControlsState() {
   }
   showTracks(videoTrack, audioTrack)
   const avs2ThreadsAvailable = canUseAvs2Threads()
-  const avs2Threads = Number(dom.threadsSelect.value)
+  const avs2Threads = selectedThreads()
   dom.benchDoVideo.disabled = !videoSupported
   dom.benchDoAudio.disabled = !audioSupported
   dom.wasmCodecSelect.disabled = tracks.length === 0
@@ -938,7 +942,7 @@ async function startWasmPlayback(options = {}) {
     }
   }
 
-  const threads = Number(dom.threadsSelect.value)
+  const threads = selectedThreads()
   const avs2Mode = codec === 'avs2' ? resolveAvs2PlaybackMode() : null
   showPerformance()
   playbackEngine = 'wasm'
@@ -1266,7 +1270,7 @@ async function runBenchmark() {
 
   const videoMax = Math.max(1, Math.min(5000, Number(dom.benchVideoFrames.value) || 150))
   const audioMax = Math.max(1, Math.min(20000, Number(dom.benchAudioFrames.value) || 1000))
-  const threads = Number(dom.threadsSelect.value)
+  const threads = selectedThreads()
   const avs2Mode = codec === 'avs2' ? resolveAvs2PlaybackMode() : null
   dom.benchVideoFrames.value = String(videoMax)
   dom.benchAudioFrames.value = String(audioMax)
