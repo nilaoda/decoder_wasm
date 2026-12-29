@@ -25,11 +25,7 @@ extern "C" {
 
 extern void avs2_refresh_memory(void);
 
-#ifdef __EMSCRIPTEN_PTHREADS__
-EMSCRIPTEN_KEEPALIVE Avs2WasmDecoder *avs2w_create(int threads)
-#else
 EMSCRIPTEN_KEEPALIVE Avs2WasmDecoder *avs2w_create(int threads, int skip_non_reference)
-#endif
 {
     Avs2WasmDecoder *d = (Avs2WasmDecoder *)calloc(1, sizeof(*d));
     davs2_param_t param;
@@ -38,9 +34,7 @@ EMSCRIPTEN_KEEPALIVE Avs2WasmDecoder *avs2w_create(int threads, int skip_non_ref
     param.threads = threads > 0 ? threads : 1;
     param.info_level = 3; /* errors only */
     param.disable_avx = 0;
-#ifndef __EMSCRIPTEN_PTHREADS__
     param.skip_non_reference = skip_non_reference;
-#endif
     d->decoder = davs2_decoder_open(&param);
     if (!d->decoder) {
         free(d);

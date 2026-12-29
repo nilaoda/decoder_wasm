@@ -127,21 +127,11 @@ function selectedThreads() {
 function resolveAvs2PlaybackMode() {
   const threads = selectedThreads()
   const single = !canUseAvs2Threads() || threads === 1
-  if (single) {
-    const mode = dom.avs2SingleModeSelect?.value || 'auto'
-    if (mode === 'full') {
-      return { single: true, skip: false, label: '单线程·完整' }
-    }
-    if (mode === 'skip') {
-      return { single: true, skip: true, label: '单线程·跳帧' }
-    }
-    return { single: true, skip: 'auto', label: '单线程' }
-  }
-  return {
-    single: false,
-    skip: false,
-    label: `${threads} 线程`,
-  }
+  const mode = dom.avs2ModeSelect.value
+  const label = single ? '单线程' : `${threads} 线程`
+  if (mode === 'skip') return { single, skip: true, label: label + '·跳帧' }
+  if (mode === 'full') return { single, skip: false, label: label + '·完整' }
+  return { single, skip: single ? 'auto' : undefined, label }
 }
 
 function updatePlayerInfo() {
@@ -194,7 +184,7 @@ function updateTrackControlsState() {
   dom.engineSelect.closest('label').hidden = benchmarking
   const showThreads = !hasFile || (avs2Selected && (wasm || benchmarking))
   dom.threadsSelect.closest('label').hidden = !showThreads
-  dom.avs2SingleModeSelect.closest('label').hidden = !showThreads || !avs2Selected || !resolveAvs2PlaybackMode().single
+  dom.avs2ModeSelect.closest('label').hidden = !showThreads || !avs2Selected
   dom.deinterlaceSelect.closest('label').hidden = benchmarking || !wasm || (hasFile && (!videoSupported || avs2Selected))
   dom.wasmCodecSelect.closest('label').hidden = !wasm && dom.benchmarkPage.hidden
   dom.audioOffsetInput.closest('label').hidden = benchmarking || (hasFile && (!audioSupported || (!wasm && !hybridAudioPlayer)))
@@ -214,12 +204,11 @@ function updateTrackControlsState() {
   }
   showTracks(videoTrack, audioTrack)
   const avs2ThreadsAvailable = canUseAvs2Threads()
-  const avs2Threads = selectedThreads()
   dom.benchDoVideo.disabled = !videoSupported
   dom.benchDoAudio.disabled = !audioSupported
   dom.wasmCodecSelect.disabled = tracks.length === 0
   dom.threadsSelect.disabled = !avs2Selected || !avs2ThreadsAvailable
-  dom.avs2SingleModeSelect.disabled = !avs2Selected || (avs2ThreadsAvailable && avs2Threads !== 1)
+  dom.avs2ModeSelect.disabled = !avs2Selected
   updatePlayerInfo()
 }
 
@@ -990,7 +979,7 @@ async function startWasmPlayback(options = {}) {
       audioTrack,
       threads,
       avs2SingleThread: avs2Mode?.single,
-      skipNonReferenceFrames: avs2Mode?.single ? avs2Mode.skip : undefined,
+      skipNonReferenceFrames: avs2Mode?.skip,
       audioOffsetMs: Number(dom.audioOffsetInput.value) || 0,
       seekTargetPts: options.seekTargetPts ?? null,
     })
@@ -1260,7 +1249,7 @@ async function runBenchmark() {
   dom.engineSelect.disabled = true
   dom.wasmCodecSelect.disabled = true
   dom.threadsSelect.disabled = true
-  dom.avs2SingleModeSelect.disabled = true
+  dom.avs2ModeSelect.disabled = true
   dom.benchVideoResult.hidden = true
   dom.benchAudioResult.hidden = true
   dom.copyResults.hidden = true
@@ -1291,7 +1280,7 @@ async function runBenchmark() {
           codec,
           threads: count,
           singleThread: compare ? count === 1 : avs2Mode?.single,
-          skipNonReferenceFrames: compare ? false : avs2Mode?.skip ?? false,
+          skipNonReferenceFrames: compare ? avs2Mode.skip === true : avs2Mode?.skip ?? false,
           maxFrames: videoMax,
           onProgress: (progress) => {
             dom.benchStatus.textContent = `${label}提取视频 ES：${progress.frames}/${videoMax} 帧，已读取 ${formatBytes(progress.bytesRead)}…`
@@ -1369,8 +1358,8 @@ function bindPlayerControls() {
     if (playbackEngine) stopPlaybackAndResetStage('已切换线程数，点击播放重新播放')
     updateTrackControlsState()
   })
-  dom.avs2SingleModeSelect.addEventListener('change', () => {
-    if (playbackEngine) stopPlaybackAndResetStage('已切换 AVS2 单线程模式，点击播放重新播放')
+  dom.avs2ModeSelect.addEventListener('change', () => {
+    if (playbackEngine) stopPlaybackAndResetStage('已切换 AVS2 解码模式，点击播放重新播放')
     updateTrackControlsState()
   })
   dom.deinterlaceSelect.addEventListener('change', () => {

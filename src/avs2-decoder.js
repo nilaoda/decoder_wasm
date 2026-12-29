@@ -39,17 +39,20 @@ export async function createAvs2Decoder({ moduleOptions = {}, ...decoderOptions 
  * `threads` controls davs2's internal frame/AEC worker threads. In Node or a
  * browser Worker this runs against the module's shared memory. In a browser
  * the page also needs SharedArrayBuffer (COOP/COEP) and should run the decoder
- * inside a dedicated Web Worker.
+ * inside a dedicated Web Worker. Set `skipNonReferenceFrames` to true or
+ * 'auto' (high-rate 4K) to skip reconstruction of disposable pictures.
  */
 export class Avs2Decoder {
-  constructor(module, { threads = 4, copyFrames = false } = {}) {
+  constructor(module, { threads = 4, copyFrames = false, skipNonReferenceFrames = false } = {}) {
     if (!Number.isInteger(threads) || threads < 1) {
       throw new RangeError('threads must be a positive integer')
     }
     this.module = module
     this.threads = threads
     this.copyFrames = copyFrames
-    this.handle = module._avs2w_create(threads)
+    this.skipNonReferenceFrames = skipNonReferenceFrames
+    const skipMode = skipNonReferenceFrames === 'auto' ? 2 : Number(Boolean(skipNonReferenceFrames))
+    this.handle = module._avs2w_create(threads, skipMode)
     if (!this.handle) {
       throw new Error('Failed to create AVS2 decoder')
     }

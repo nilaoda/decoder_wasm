@@ -38,7 +38,7 @@ if [ ! -f "$DAVS2_SRC/source/davs2.h" ] || [ ! -f "$DAVS2_SRC/build/linux/config
   exit 1
 fi
 if ! grep -q "__EMSCRIPTEN__" "$DAVS2_SRC/source/common/osdep.h" ||
-   ! grep -q "task_done" "$DAVS2_SRC/source/common/davs2.cc" ||
+   ! grep -q "can_advance_past_skipped" "$DAVS2_SRC/source/common/davs2.cc" ||
    ! grep -q "interpolate_2d_wasm" "$DAVS2_SRC/source/common/mc.cc"; then
   echo "DAVS2_SRC needs the latest WASM patches. Run 'npm run setup' or apply patches/davs2-wasm.patch" >&2
   echo "after the FFmpegSharedLibraries davs2-10bit patches (see README)." >&2
@@ -48,7 +48,7 @@ fi
 DAVS2_SRC="$(cd "$DAVS2_SRC" && pwd)"
 # These shared sources are copied as-is before applying the single-thread patch.
 if [ "$DAVS2_SINGLE_SRC" = "$WORK_DIR/davs2-avs2-single" ]; then
-  for file in common.h mc.cc deblock.cc; do
+  for file in common.h mc.cc deblock.cc davs2.cc decoder.cc; do
     if [ -f "$DAVS2_SINGLE_SRC/source/common/$file" ] &&
        ! cmp -s "$DAVS2_SRC/source/common/$file" "$DAVS2_SINGLE_SRC/source/common/$file"; then
       FORCE_REBUILD=1
@@ -67,8 +67,7 @@ if [ "$FORCE_REBUILD" = "1" ] || [ ! -f "$DAVS2_SINGLE_SRC/source/davs2.h" ]; th
 fi
 DAVS2_SINGLE_SRC="$(cd "$DAVS2_SINGLE_SRC" && pwd)"
 
-# Only the synchronous decoder can account for skipped pictures without
-# waiting for outstanding worker tasks. Upgrade existing build trees too.
+# A synchronous decoder cannot wait for another worker to release DPB space.
 SINGLE_PATCH="$ROOT/patches/davs2-single.patch"
 if ! git -C "$DAVS2_SINGLE_SRC" apply --reverse --check "$SINGLE_PATCH" 2>/dev/null; then
   git -C "$DAVS2_SINGLE_SRC" apply "$SINGLE_PATCH"

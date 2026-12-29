@@ -180,10 +180,10 @@
                 <option value="8">8</option>
               </select>
             </label>
-            <label class="field" title="AVS2 单线程模式（线程=1 或缺少跨源隔离时可用）：自动=单线程并仅对 4K≥45fps 流自动跳帧；跳帧=单线程并仅解码参考帧；完整=单线程完整解码全部帧（4K50 单线程会掉帧）">
-              <span>单线程模式</span>
-              <select id="avs2SingleModeSelect" disabled>
-                <option value="auto" selected>自动</option>
+            <label class="field" title="默认多线程完整解码，单线程在 4K 高帧率时跳帧。跳帧会跳过非参考帧，保留原始播放时间。">
+              <span>AVS2 模式</span>
+              <select id="avs2ModeSelect" disabled>
+                <option value="auto" selected>默认</option>
                 <option value="skip">跳帧</option>
                 <option value="full">完整</option>
               </select>

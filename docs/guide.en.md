@@ -49,7 +49,7 @@ export async function decodeVideo(bytes, onFrame) {
 }
 ```
 
-Supported names include `ac3`, `eac3`, `aac`, `aac-latm`, `mpeg-audio`, `mp1`, `mp2`, `mp3`, `mpeg2`, `h264`, `avs+` and `avs2`. For AVS2, pass `{ threads: 4 }` or `{ singleThread: true, skipNonReferenceFrames: 'auto' }`. Single-thread frame skipping processes every picture header to keep reference-buffer updates in sync and skips pixel reconstruction for disposable pictures. Use `loadDecoder(codec, options)` to share one module among multiple handles. Create a new handle after flushing. A `DecoderError` carries the codec, operation, code and original cause.
+Supported names include `ac3`, `eac3`, `aac`, `aac-latm`, `mpeg-audio`, `mp1`, `mp2`, `mp3`, `mpeg2`, `h264`, `avs+` and `avs2`. For AVS2, pass `{ threads: 4 }` or `{ singleThread: true, skipNonReferenceFrames: 'auto' }`. Both AVS2 modules accept `skipNonReferenceFrames: true` to reduce the decoding load. Frame skipping processes every picture header to keep reference-buffer updates in sync and skips pixel reconstruction for disposable pictures. Use `loadDecoder(codec, options)` to share one module among multiple handles. Create a new handle after flushing. A `DecoderError` carries the codec, operation, code and original cause.
 
 The individual codec APIs also expose lower-level controls. AC-3 PCM views are borrowed until the next decode or heap growth. With the low-level AVS2 API call `release()` after processing each frame. Use `copyFrames: true` to keep plane data. See the [codec examples in Chinese](api.md) for the AAC encoder, MPEG-TS demuxer and individual APIs. The demuxer expects 188-byte transport packets and clear streams.
 

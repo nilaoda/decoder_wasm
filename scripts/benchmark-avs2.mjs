@@ -6,6 +6,7 @@ import { avsFixture } from './fixtures-dir.mjs'
 import { wasmArtifact } from './wasm-artifact.mjs'
 
 const FRAME_LIMIT = Number(process.env.AVS2_BENCH_FRAMES || 130)
+const SKIP_NON_REFERENCE = process.env.AVS2_SKIP_NON_REF === '1'
 const THREAD_COUNTS = (process.env.AVS2_BENCH_THREADS || '1,2,4,6,8').split(',').map(Number)
 
 const esPath = avsFixture('AVS2_ES', 'avs2_4k.es')
@@ -18,7 +19,7 @@ const loaded = await loadAvs2Decoder()
 
 const rows = []
 for (const threads of THREAD_COUNTS) {
-  const decoder = loaded.createDecoder({ threads, copyFrames: false })
+  const decoder = loaded.createDecoder({ threads, copyFrames: false, skipNonReferenceFrames: SKIP_NON_REFERENCE })
   const started = performance.now()
   let outputFrames = 0
   const drainReceive = () => {
@@ -46,18 +47,21 @@ for (const threads of THREAD_COUNTS) {
   const heapMb = loaded.module.HEAPU8.byteLength / 1048576
   decoder.close()
   const totalMs = decodeMs + flushMs
+  const inputFps = 1000 * frames.length / totalMs
+  const outputFps = 1000 * outputFrames / totalMs
   rows.push({
     threads,
     'input frames': frames.length,
     'output frames': outputFrames,
     'decode ms': decodeMs.toFixed(1),
     'flush ms': flushMs.toFixed(1),
-    'fps': (outputFrames / (totalMs / 1000)).toFixed(1),
-    'x realtime50': ((outputFrames / (totalMs / 1000)) / 50).toFixed(2),
+    'fps': outputFps.toFixed(1),
+    ...(SKIP_NON_REFERENCE ? { 'input fps': inputFps.toFixed(1) } : {}),
+    'x realtime50': ((SKIP_NON_REFERENCE ? inputFps : outputFps) / 50).toFixed(2),
     'heap MB': heapMb.toFixed(0),
   })
 }
 
 const artifact = wasmArtifact('avs2')
-console.log(`AVS2 artifact: ${artifact.rawBytes} bytes raw / ${artifact.gzipBytes} bytes gzip + ${artifact.jsBytes} bytes JS (SIMD + pthreads)`)
+console.log(`AVS2 artifact: ${artifact.rawBytes} bytes raw / ${artifact.gzipBytes} bytes gzip + ${artifact.jsBytes} bytes JS (SIMD + pthreads${SKIP_NON_REFERENCE ? ', reference frames only' : ''})`)
 console.table(rows)

@@ -106,10 +106,12 @@ test('Threaded AVS2 playback recycles pictures across pause and resume', {
   await page.waitForFunction(() => !document.querySelector('#threadsSelect').disabled)
   assert.equal(await page.inputValue('#threadsSelect'), 'auto')
   await page.selectOption('#threadsSelect', '4')
+  await page.selectOption('#avs2ModeSelect', 'skip')
   await page.click('#btnPlay')
   await page.waitForFunction(() => {
     const timing = document.querySelector('#frameTiming')
     return !timing.hidden && !timing.textContent.includes('—')
+      && document.querySelector('#playbackStatus').textContent.includes('4 线程·跳帧')
   })
   await page.click('#btnPause')
   await page.waitForFunction(() => document.querySelector('#btnPause').textContent === '继续')

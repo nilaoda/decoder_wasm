@@ -234,7 +234,7 @@ export class WasmPlayer {
             ...this.resources,
             threads: singleThread ? 1 : threads,
             singleThread,
-            skipNonReferenceFrames: singleThread ? skipNonReferenceFrames ?? 'auto' : false,
+            skipNonReferenceFrames: skipNonReferenceFrames ?? (singleThread ? 'auto' : false),
           })
           const ready = await session.videoWorker.ready
           session.singleThread = Boolean(ready.info.singleThread)

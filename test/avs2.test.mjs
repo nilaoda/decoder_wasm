@@ -126,16 +126,18 @@ test('AVS2 single-thread WASM matches the pthread decoder output', { skip: !fs.e
 })
 
 
-test('AVS2 single-thread skipping preserves reference frames in display order', { skip: !fs.existsSync(ES_PATH) && 'set AVS2_ES or run npm run fixtures' }, async () => {
+test('AVS2 skipping preserves reference frames in display order across thread counts', { skip: !fs.existsSync(ES_PATH) && 'set AVS2_ES or run npm run fixtures' }, async () => {
   // Cross several reorder windows so skipped pictures must release old references.
   const frames = splitAvs2Frames(fs.readFileSync(ES_PATH)).slice(0, 40)
   assert.ok(frames.length > 0)
 
   const watch = async (decoder) => {
-    const byPts = new Map()
+    const pictures = []
     const collect = (frame) => {
       if (!frame) return
-      byPts.set(frame.pts, crypto.createHash('md5').update(frame.planes[0].data).update(frame.planes[1].data).update(frame.planes[2].data).digest('hex'))
+      const hash = crypto.createHash('md5')
+      for (const plane of frame.planes) hash.update(plane.data)
+      pictures.push([frame.pts, hash.digest('hex')])
       decoder.release()
     }
     for (let i = 0; i < frames.length; i++) {
@@ -152,18 +154,19 @@ test('AVS2 single-thread skipping preserves reference frames in display order', 
       collect(frame)
     }
     decoder.close()
-    return byPts
+    return pictures
   }
 
   const full = await createAvs2SingleDecoder({ copyFrames: true })
   const fullFrames = await watch(full)
-  assert.equal(fullFrames.size, frames.length)
+  assert.equal(fullFrames.length, frames.length)
   for (const mode of ['auto', true]) {
     const filter = new Avs2ReferenceFilter(mode)
     const kept = frames.map(frame => filter.shouldKeep(frame))
-    const expected = [...fullFrames].filter(([pts]) => kept[pts / 1000])
+    const expected = fullFrames.filter(([pts]) => kept[pts / 1000])
     const skipped = await createAvs2SingleDecoder({ copyFrames: true, skipNonReferenceFrames: mode })
-    const actual = await watch(skipped)
-    assert.deepEqual([...actual], expected)
+    assert.deepEqual(await watch(skipped), expected)
+    const threaded = await createAvs2Decoder({ threads: 4, copyFrames: true, skipNonReferenceFrames: mode })
+    assert.deepEqual(await watch(threaded), expected)
   }
 })

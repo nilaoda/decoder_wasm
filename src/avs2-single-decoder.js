@@ -39,10 +39,8 @@ export async function createAvs2SingleDecoder({ moduleOptions = {}, ...decoderOp
  * This module does not require SharedArrayBuffer or cross-origin isolation and
  * is intended as the HTTP fallback when the multithread AVS2 module cannot be
  * used. `threads` is accepted for API compatibility but forced to 1.
- * `skipNonReferenceFrames` skips non-reference B pictures before decoding;
- * on 4K50 broadcast streams this keeps every other display frame (25 fps)
- * and lets a single thread sustain real-time playback in low-memory HTTP
- * fallback mode.
+ * `skipNonReferenceFrames` skips reconstruction of disposable pictures
+ * after their reference-list changes have been applied.
  */
 export class Avs2SingleDecoder {
   constructor(module, { threads = 1, copyFrames = false, skipNonReferenceFrames = false } = {}) {

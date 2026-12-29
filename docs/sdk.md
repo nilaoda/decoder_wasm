@@ -100,7 +100,7 @@ const sdk: SDK = await import(/* @vite-ignore */ url.href)
 
 React 组件可在 effect 中创建 AbortController，在 cleanup 中调用 `abort()`。将 signal 传给播放器，并在用户手势中启动播放。每个实例使用独立的 canvas。自定义部署可配置 `workerUrl` 指向同源的 `player/decoder-worker.js`，并用 `wasmBaseUrl` 指向有尾部斜杠的绝对模块目录 URL。
 
-AVS2 多线程需要安全上下文、跨源隔离与 SharedArrayBuffer。缺少条件或多线程初始化失败时会回退到单线程，实际模式见 `onStateChange` 的 `playing` 事件。单线程默认在高负载 4K50 流上过滤非参考帧，可传 `skipNonReferenceFrames: false` 强制完整解码。宿主自行设置 COOP/COEP。SDK 不注册 Service Worker。
+AVS2 多线程需要安全上下文、跨源隔离与 SharedArrayBuffer。缺少条件或多线程初始化失败时会回退到单线程，实际模式见 `onStateChange` 的 `playing` 事件。多线程默认完整解码，单线程默认在高负载 4K50 流上过滤非参考帧。两种模式都可通过 `skipNonReferenceFrames` 指定策略，`true` 过滤非参考帧，`false` 完整解码，`'auto'` 仅在画面至少 600 万像素且 ≥45 fps 时过滤。宿主自行设置 COOP/COEP。SDK 不注册 Service Worker。
 
 ## 发布
 

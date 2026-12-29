@@ -58,6 +58,7 @@ npm run benchmark:workers # Worker 池多线程扩展性
 npm run benchmark:mpeg2   # MPEG-2 纯解码吞吐
 npm run benchmark:avs     # AVS+ 性能
 npm run benchmark:avs2    # AVS2 多线程性能与内存
+AVS2_SKIP_NON_REF=1 npm run benchmark:avs2 # 多线程跳帧，另列输入处理速度
 npm run benchmark:avs2-single # AVS2 单线程（无 pthread）完整解码性能
 AVS2_SKIP_NON_REF=1 npm run benchmark:avs2-single # 仅参考帧（25fps 回退模式）输入等效速度
 ```

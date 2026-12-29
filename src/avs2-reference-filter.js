@@ -1,9 +1,7 @@
 // Parses the small part of the AVS2 sequence/picture header needed to decide
 // whether a picture is referenced by later pictures (`refered_by_others`).
-// Single-thread playback can safely skip non-reference B pictures on 50 fps
-// streams: every other display frame is a reference picture on typical
-// broadcast streams, so decoding only references produces an evenly spaced
-// 25 fps output while avoiding the expensive, disposable B pictures.
+// Use this for inspection and tests. Both decoders still need every picture
+// header to process reference-list changes, including on skipped pictures.
 
 const FRAME_RATES = [24000 / 1001, 24, 25, 30000 / 1001, 30, 50, 60000 / 1001, 60]
 

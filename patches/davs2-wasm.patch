@@ -147,8 +147,34 @@ diff -ruN a/source/common/davs2.cc b/source/common/davs2.cc
  
          if (es_unit) {
              xl_append(&mgr->packets_idle, es_unit);
-@@ -245,9 +264,14 @@
+@@ -244,10 +263,40 @@
+ /* ---------------------------------------------------------------------------
   */
++// Called under mutex_mgr. The next unparsed picture cannot have a POC
++// earlier than the next coding index minus the sequence reorder delay.
++static bool can_advance_past_skipped(davs2_mgr_t *mgr, int poc)
++{
++#ifdef __EMSCRIPTEN_PTHREADS__
++    if (!mgr->param.skip_non_reference) {
++        return false;
++    }
++#endif
++    const int coi = mgr->i_prev_coi + mgr->i_tr_wrap_cnt * AVS2_COI_CYCLE;
++    if (!mgr->b_flushing && poc > coi - mgr->seq_info.picture_reorder_delay) {
++        return false;
++    }
++#ifdef __EMSCRIPTEN_PTHREADS__
++    // A submitted picture may still precede the head of the output queue.
++    for (int i = 0; i < mgr->num_decoders; i++) {
++        const davs2_t *task = &mgr->decoders[i];
++        if (task->task_info.task_status == TASK_BUSY && task->i_poc < poc) {
++            return false;
++        }
++    }
++#endif
++    return true;
++}
++
  static
 -davs2_outpic_t *output_list_get_one_output_picture(davs2_mgr_t *mgr)
 +davs2_outpic_t *output_list_get_one_output_picture(davs2_mgr_t *mgr, int wait)
@@ -163,7 +189,15 @@ diff -ruN a/source/common/davs2.cc b/source/common/davs2.cc
 +    }
 
      while (mgr->outpics.pics) {
-@@ -269,26 +293,14 @@
+@@ -255,4 +304,7 @@
+         assert(frame);
+
++        if (frame->i_poc > mgr->outpics.output && can_advance_past_skipped(mgr, frame->i_poc)) {
++            mgr->outpics.output = frame->i_poc;
++        }
+         if (frame->i_poc == mgr->outpics.output) {
+             /* the next frame : output */
+@@ -269,26 +321,14 @@
               */
              if (frame->i_poc > mgr->outpics.output) {
 -                /* the end of the stream occurs */
@@ -198,7 +232,7 @@ diff -ruN a/source/common/davs2.cc b/source/common/davs2.cc
 +                    break;
                  }
              }
-@@ -313,23 +325,11 @@
+@@ -313,23 +353,16 @@
  {
      davs2_outpic_t *pic   = NULL;
 -    int b_wait_new_frame = mgr->num_frames_in + mgr->num_decoders - mgr->num_frames_out > 8 + mgr->num_aec_thread;
@@ -220,16 +254,21 @@ diff -ruN a/source/common/davs2.cc b/source/common/davs2.cc
 -        } else {
 -            break;
 -        }
++#ifdef __EMSCRIPTEN_PTHREADS__
 +    // Allow reordered pictures to queue alongside active frame workers.
 +    const int depth = mgr->num_total_thread + DAVS2_MIN(4, mgr->seq_info.picture_reorder_delay);
 +    const int b_wait_new_frame = mgr->num_frames_in - mgr->num_frames_out >= DAVS2_MAX(8, depth);
 +    const int wait_for_output = is_flush || b_wait_new_frame;
++#else
++    UNUSED_PARAMETER(is_flush);
++    const int wait_for_output = 0;
++#endif
 +
 +    if (mgr->num_frames_in > mgr->num_frames_out && !mgr->new_sps) {
 +        pic = output_list_get_one_output_picture(mgr, wait_for_output);
      }
 
-@@ -346,6 +346,6 @@
+@@ -346,6 +379,6 @@
      mgr->num_frames_out++;
 
 -    /* copy out */
@@ -238,7 +277,7 @@ diff -ruN a/source/common/davs2.cc b/source/common/davs2.cc
 +    davs2_write_a_frame(pic, pic->frame);
 
      /* release reference when it would no more be needed */
-@@ -398,16 +398,18 @@
+@@ -398,16 +431,18 @@
      int i;
 
 -    for (; mgr->b_exit == 0;) {
@@ -262,21 +301,28 @@ diff -ruN a/source/common/davs2.cc b/source/common/davs2.cc
 +    davs2_thread_mutex_unlock(&mgr->mutex_mgr);
 
      return NULL;
-@@ -428,4 +430,6 @@
+@@ -428,4 +463,6 @@
      davs2_thread_mutex_lock(&mgr->mutex_mgr);
      h->task_info.task_status = TASK_FREE;
 +    mgr->num_active_decoders--;
 +    davs2_thread_cond_signal(&mgr->task_done);
      davs2_thread_mutex_unlock(&mgr->mutex_mgr);
  }
-@@ -534,4 +538,6 @@
+@@ -534,4 +571,6 @@
      mem_ptr      += AVS2_THREAD_MAX * sizeof(davs2_t);
      ALIGN_POINTER(mem_ptr);
 +    mgr->num_active_decoders = 0;
 +    davs2_thread_cond_init(&mgr->task_done, NULL);
      davs2_thread_mutex_init(&mgr->mutex_mgr, NULL);
      davs2_thread_mutex_init(&mgr->mutex_aec, NULL);
-@@ -808,4 +814,5 @@
+@@ -607,4 +646,6 @@
+         /* prepare the reference list and the reconstruction buffer */
+         if (task_get_references(h, es_unit->pts, es_unit->dts, es_unit->pos) == 0) {
++            // Clear recycled row flags before dependent tasks can observe this frame.
++            memset(h->fdec->num_decoded_lcu_in_row, 0, sizeof(int) * h->i_height_in_lcu);
+             b_wait_output = has_new_output_frame(mgr, h);
+             mgr->num_frames_in++;
+@@ -808,4 +849,5 @@
 
      /* destroy the mutex */
 +    davs2_thread_cond_destroy(&mgr->task_done);
@@ -522,6 +568,14 @@ diff -ruN a/source/common/decoder.cc b/source/common/decoder.cc
          p_dst = pic->planes[0];
          i_dst = pic->strides[0];
          p_src = frame->planes[0];
+@@ -1125,7 +1165,4 @@
+         int lcu_y;
+
+-        /* reset LCU decoding status */
+-        memset(h->fdec->num_decoded_lcu_in_row, 0, sizeof(int) * h->i_height_in_lcu);
+-
+         // davs2_thread_mutex_lock(&mgr->mutex_aec);
+         // mgr->num_active_decoders++;
 diff -ruN a/source/common/decoder.h b/source/common/decoder.h
 --- a/source/common/decoder.h	2026-12-29 01:37:24
 +++ b/source/common/decoder.h	2026-12-29 01:37:24
@@ -613,6 +667,25 @@ diff -ruN a/source/common/header.cc b/source/common/header.cc
  
          if (decoder_alloc_extra_buffer(h) < 0) {
              h->i_lcu_level     = 0;
+@@ -1394,4 +1402,18 @@
+         }
+
++        /* Even discarded pictures carry RPS removals for the next picture.
++         * Skip reconstruction only after applying and recording those updates. */
++        const int mode = mgr->param.skip_non_reference;
++        const davs2_seq_info_t *seq = &h->seq_info.head;
++        if (!h->rps.refered_by_others &&
++            (h->i_frame_type == AVS2_B_SLICE || h->i_frame_type == AVS2_P_SLICE ||
++             h->i_frame_type == AVS2_F_SLICE || h->i_frame_type == AVS2_S_SLICE) &&
++            (mode == 1 || (mode == 2 && seq->width * seq->height >= 6000000 &&
++                           seq->frame_rate >= 45))) {
++            davs2_thread_mutex_unlock(&mgr->mutex_mgr);
++            task_release_frames(h);
++            return 1;
++        }
++
+         /* clean old frames */
+         for (i = 0; i < mgr->dpbsize; i++) {
 diff -ruN a/source/common/intra.cc b/source/common/intra.cc
 --- a/source/common/intra.cc	2026-12-29 01:37:24
 +++ b/source/common/intra.cc	2026-12-29 01:37:24
@@ -830,3 +903,11 @@ diff -ruN a/source/common/threadpool.cc b/source/common/threadpool.cc
  }
  
  /* ---------------------------------------------------------------------------
+diff -ruN a/source/davs2.h b/source/davs2.h
+--- a/source/davs2.h
++++ b/source/davs2.h
+@@ -193,3 +193,4 @@
+     /* additional parameters for version >= 16 */
+     int               disable_avx;    /* 1: disable; 0: default (autodetect) */
++    int               skip_non_reference; /* 0: full, 1: always, 2: 4K high frame rate */
+ } davs2_param_t;

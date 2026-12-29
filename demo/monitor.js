@@ -146,7 +146,8 @@ export function showComparison(results) {
   dom.comparison.hidden = !results.length
   if (!results.length) return
   const heading = document.createElement('h3')
-  heading.textContent = 'AVS2 解码吞吐 / 纯解码（fps）'
+  const mode = results[0].skipNonReferenceFrames ? '跳帧' : '完整'
+  heading.textContent = `AVS2 ${mode} · 解码吞吐 / 纯解码（fps）`
   dom.comparison.append(heading)
   const max = Math.max(1, ...results.map(r => r.fps))
   for (const result of results) {

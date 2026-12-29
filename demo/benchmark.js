@@ -123,6 +123,8 @@ export async function runVideoBenchmark({
   const frameTicks = estimateFrameDurationTicks(ptsSamples, fallbackTicks)
   const sourceFps = 90000 / frameTicks
   const fps = result.decodeMs > 0 ? result.outputFrames / (result.decodeMs / 1000) : 0
+  const inputFps = codec === 'avs2' && skipNonReferenceFrames && result.decodeMs > 0 && result.outputFrames > 0
+    ? 1000 * frames.length / result.decodeMs : null
   return {
     ...result,
     codec,
@@ -132,7 +134,8 @@ export async function runVideoBenchmark({
     inputFrames: frames.length,
     sourceFps,
     fps,
-    realtimeMultiple: sourceFps > 0 ? fps / sourceFps : 0,
+    inputFps,
+    realtimeMultiple: sourceFps > 0 ? (inputFps ?? fps) / sourceFps : 0,
     extractMs: extraction.extractMs,
     bytesRead: extraction.bytesRead,
   }
