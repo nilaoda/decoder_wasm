@@ -212,6 +212,10 @@ export interface PlayerOptions extends PlayOptions {
   onWarning?(event: { code: string; error?: Error; track?: Track }): void
   onError?(error: Error): void
 }
+export class UnknownDurationError extends Error {
+  readonly code: 'DURATION_UNKNOWN'
+}
+
 export interface Player {
   readonly currentTime: number
   open(input: TsInput | TsSource, options?: PlayOptions): Promise<ProbeResult>
@@ -222,6 +226,7 @@ export interface Player {
   reset(): Promise<void>
   push(chunk: Bytes): Promise<void>
   flush(): Promise<void>
+  /** Rejects with UnknownDurationError if neither PCR nor PTS yields a duration. */
   seek(seconds: number): Promise<void>
   seekBytes(offset: number): Promise<void>
   setVolume(volume: number): void

@@ -14,6 +14,8 @@ node --input-type=module -e "import { createDecoder } from './src/decoder.js'; c
 
 直接运行 `npm test` 可以执行无素材测试。执行一次 `npm ci` 安装浏览器测试依赖，再运行 `npm run test:browser`。该测试用 FFmpeg 在内存生成 MPEG-2 + AC-3 测试流，在 Chrome 中检查九个 WASM 模块的缓存，断网刷新后验证跨源隔离、实际渲染、暂停、跳转、停止和 Worker 释放。可通过 `CHROME_BIN` 指定浏览器可执行文件。
 
+当 FFmpeg 支持 libx264 时，浏览器测试还会生成 H.264 + E-AC-3 录像，通过 HTTP 206 分段读取，检查 mpegts.js 多次自动恢复读取后 AAC 时间戳和缓冲区间是否连续，以及播放能否正常结束。
+
 ## 准备测试素材
 
 已有 AVS 裸流时，在本地 Shell 设置以下任一环境变量，即可直接运行 `npm test` 和对应基准。变量优先于缓存目录。

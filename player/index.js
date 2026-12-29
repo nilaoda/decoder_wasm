@@ -11,6 +11,14 @@ export { createRemuxAudioLoader } from './remux-loader.js'
 export { TsProbe, TsStreamParser, readFirstPesTiming, openTsSource, findSeekKeyframe, readTsDuration, resolveSeek }
 export { audioCodecs }
 
+export class UnknownDurationError extends Error {
+  constructor() {
+    super('Unknown duration, use seekBytes()')
+    this.name = 'UnknownDurationError'
+    this.code = 'DURATION_UNKNOWN'
+  }
+}
+
 export function createTsProbe() {
   return new TsProbe()
 }
@@ -172,7 +180,7 @@ export async function createWasmPlayer(options = {}) {
       const timing = videoTrack ? await readFirstPesTiming(file, videoTrack.pid, { signal }) : null
       const { duration } = await readTsDuration(file, videoTrack?.pid, { signal })
       signal.throwIfAborted()
-      if (!byByte && !duration) throw new Error('Unknown duration, use seekBytes()')
+      if (!byByte && !duration) throw new UnknownDurationError()
       const seconds = byByte ? Math.min(1, value / file.size) * (duration ?? 0) : Math.min(value, duration)
       const result = await resolveSeek(file, videoTrack, seconds, duration, timing?.pts, {
         signal, offset: byByte ? value : undefined,

@@ -4,12 +4,7 @@ import { once } from 'node:events'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
 
-test('Offline WASM playback renders video, seeks, stops and releases its workers', { timeout: 45000 }, async (t) => {
-  const ts = execFileSync(process.env.FFMPEG_BIN || 'ffmpeg', [
-    '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=25',
-    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
-    '-t', '6', '-c:v', 'mpeg2video', '-g', '12', '-c:a', 'ac3', '-f', 'mpegts', 'pipe:1',
-  ], { maxBuffer: 4 * 1024 * 1024 })
+async function openDemo(t, options) {
   const server = spawn(process.execPath, ['scripts/serve-demo.mjs'], {
     env: { ...process.env, PORT: '0', HOST: '127.0.0.1' },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -30,8 +25,18 @@ test('Offline WASM playback renders video, seeks, stops and releases its workers
     args: ['--enable-unsafe-swiftshader'],
   })
   t.after(() => browser.close())
-  const page = await browser.newPage()
+  const page = await browser.newPage(options)
   page.setDefaultTimeout(10000)
+  return { page, url }
+}
+
+test('Offline WASM playback renders video, seeks, stops and releases its workers', { timeout: 45000 }, async (t) => {
+  const ts = execFileSync(process.env.FFMPEG_BIN || 'ffmpeg', [
+    '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=25',
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+    '-t', '6', '-c:v', 'mpeg2video', '-g', '12', '-c:a', 'ac3', '-f', 'mpegts', 'pipe:1',
+  ], { maxBuffer: 4 * 1024 * 1024 })
+  const { page, url } = await openDemo(t)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(url)
@@ -89,4 +94,80 @@ test('Offline WASM playback renders video, seeks, stops and releases its workers
   }, [...ts.subarray(0, 188 * 16)])
   assert.deepEqual(failed, { cancelled: 1, locked: false })
   assert.deepEqual(errors, [])
+})
+
+test('MSE lazy loading preserves AAC timestamps across automatic range resumes', { timeout: 40000 }, async t => {
+  const ffmpeg = process.env.FFMPEG_BIN || 'ffmpeg'
+  const encoders = execFileSync(ffmpeg, ['-hide_banner', '-encoders'], { encoding: 'utf8' })
+  if (!encoders.includes('libx264')) return t.skip('requires FFmpeg with libx264')
+  const ts = execFileSync(ffmpeg, [
+    '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25',
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+    '-t', '12', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '25',
+    '-c:a', 'eac3', '-f', 'mpegts', 'pipe:1',
+  ], { maxBuffer: 8 * 1024 * 1024 })
+  const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
+  await page.goto(url)
+  await page.route('**/recording.ts', route => {
+    const [, from, to] = /bytes=(\d+)-(\d+)/.exec(route.request().headers().range)
+    const end = Math.min(Number(to) + 1, ts.length)
+    return route.fulfill({
+      status: 206,
+      headers: { 'Content-Range': `bytes ${from}-${end - 1}/${ts.length}` },
+      body: ts.subarray(Number(from), end),
+    })
+  })
+
+  const result = await page.evaluate(async () => {
+    const sdk = await import('../player/index.js')
+    const url = new URL('recording.ts', location.href).href
+    const source = await sdk.openTsSource(url)
+    const { video: [videoTrack], audio: [audioTrack] } = await source.probe()
+    const Loader = sdk.createRemuxAudioLoader(mpegts, source.file, videoTrack, audioTrack)
+    let opens = 0
+    const pts = []
+    const parser = new sdk.TsStreamParser({
+      audioPid: audioTrack.pid, audioCodec: 'aac', onAudio: frame => pts.push(frame.pts),
+    })
+    class ObservedLoader extends Loader {
+      open(dataSource, range) {
+        opens++
+        const deliver = this.onDataArrival
+        this.onDataArrival = (bytes, start, length) => {
+          parser.push(bytes)
+          deliver(bytes, start, length)
+        }
+        super.open(dataSource, range)
+      }
+    }
+    const video = document.createElement('video')
+    video.muted = true
+    document.body.append(video)
+    const player = mpegts.createPlayer({ type: 'mse', isLive: false, url }, {
+      enableWorker: false, lazyLoad: true, lazyLoadMaxDuration: 2,
+      lazyLoadRecoverDuration: 0.5, autoCleanupSourceBuffer: true, customLoader: ObservedLoader,
+    })
+    try {
+      const ended = new Promise((resolve, reject) => {
+        video.onended = resolve
+        player.on(mpegts.Events.ERROR, (type, detail) => reject(new Error(`${type}: ${detail}`)))
+      })
+      player.attachMediaElement(video)
+      player.load()
+      await video.play()
+      await ended
+      parser.flush()
+      return {
+        opens, ranges: video.buffered.length, time: video.currentTime, frames: pts.length,
+        continuous: pts.every((value, i) => !i || value - pts[i - 1] === 1920),
+      }
+    } finally {
+      player.destroy()
+      source.close()
+    }
+  })
+  assert.ok(result.opens >= 3)
+  assert.equal(result.ranges, 1)
+  assert.ok(result.time >= 11.9)
+  assert.ok(result.frames >= 560 && result.continuous)
 })

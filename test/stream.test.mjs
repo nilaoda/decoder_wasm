@@ -3,7 +3,8 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import test from 'node:test'
 import {
-  createAudioRemuxer, createDecoder, openTsSource, resolveSeek, TsProbe, TsStreamParser,
+  createAudioRemuxer, createDecoder, createPlayer, openTsSource, resolveSeek, TsProbe, TsStreamParser,
+  UnknownDurationError,
 } from '../player/index.js'
 import { createAacEncoder } from '../src/aac-encoder.js'
 import { parseMpegAudioHeader } from '../src/audio-frames.js'
@@ -115,6 +116,14 @@ test('seeking preserves the TS sync offset and propagates range errors', async (
   })
   await assert.rejects(resolveSeek(source.file, track, 1, 1, 90000), /Recording unavailable/)
   source.close()
+})
+
+test('time seeking reports a stable error when no duration is available', async t => {
+  const ts = buildTs({ streamType: 0x81, frames: [new Uint8Array(256)] })
+  const player = await createPlayer({ source: new Blob([ts]) })
+  t.after(() => player.destroy())
+  await assert.rejects(player.seek(1), error =>
+    error instanceof UnknownDurationError && error.code === 'DURATION_UNKNOWN')
 })
 
 test('cancelling a remuxer interrupts a stalled output callback', { timeout: 3000 }, async () => {
