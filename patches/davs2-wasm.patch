@@ -282,6 +282,153 @@ diff -ruN a/source/common/davs2.cc b/source/common/davs2.cc
 +    davs2_thread_cond_destroy(&mgr->task_done);
      davs2_thread_mutex_destroy(&mgr->mutex_mgr);
      davs2_thread_mutex_destroy(&mgr->mutex_aec);
+diff -ruN a/source/common/deblock.cc b/source/common/deblock.cc
+--- a/source/common/deblock.cc
++++ b/source/common/deblock.cc
+@@ -36,4 +36,7 @@
+ #if ARCH_AARCH64 && HIGH_BIT_DEPTH
+ #include <arm_neon.h>
++#ifdef __wasm_simd128__
++#include <wasm_simd128.h>
++#endif
+ #endif
+
+@@ -374,25 +377,26 @@
+                                                         uint16x8_t *r4, uint16x8_t *r5, uint16x8_t *r6, uint16x8_t *r7)
+ {
+-    uint16x8x2_t t0 = vtrnq_u16(*r0, *r1);
+-    uint16x8x2_t t1 = vtrnq_u16(*r2, *r3);
+-    uint16x8x2_t t2 = vtrnq_u16(*r4, *r5);
+-    uint16x8x2_t t3 = vtrnq_u16(*r6, *r7);
+-
+-    uint32x4x2_t u0 = vtrnq_u32(vreinterpretq_u32_u16(t0.val[0]), vreinterpretq_u32_u16(t1.val[0]));
+-    uint32x4x2_t u1 = vtrnq_u32(vreinterpretq_u32_u16(t0.val[1]), vreinterpretq_u32_u16(t1.val[1]));
+-    uint32x4x2_t u2 = vtrnq_u32(vreinterpretq_u32_u16(t2.val[0]), vreinterpretq_u32_u16(t3.val[0]));
+-    uint32x4x2_t u3 = vtrnq_u32(vreinterpretq_u32_u16(t2.val[1]), vreinterpretq_u32_u16(t3.val[1]));
++    // Zip adjacent columns so x86 can use packed unpack instructions.
++    uint16x8x2_t t0 = vzipq_u16(*r0, *r1);
++    uint16x8x2_t t1 = vzipq_u16(*r2, *r3);
++    uint16x8x2_t t2 = vzipq_u16(*r4, *r5);
++    uint16x8x2_t t3 = vzipq_u16(*r6, *r7);
++
++    uint32x4x2_t u0 = vzipq_u32(vreinterpretq_u32_u16(t0.val[0]), vreinterpretq_u32_u16(t1.val[0]));
++    uint32x4x2_t u1 = vzipq_u32(vreinterpretq_u32_u16(t0.val[1]), vreinterpretq_u32_u16(t1.val[1]));
++    uint32x4x2_t u2 = vzipq_u32(vreinterpretq_u32_u16(t2.val[0]), vreinterpretq_u32_u16(t3.val[0]));
++    uint32x4x2_t u3 = vzipq_u32(vreinterpretq_u32_u16(t2.val[1]), vreinterpretq_u32_u16(t3.val[1]));
+
+     *r0 = vreinterpretq_u16_u32(vcombine_u32(vget_low_u32(u0.val[0]), vget_low_u32(u2.val[0])));
+-    *r1 = vreinterpretq_u16_u32(vcombine_u32(vget_low_u32(u1.val[0]), vget_low_u32(u3.val[0])));
++    *r1 = vreinterpretq_u16_u32(vcombine_u32(vget_high_u32(u0.val[0]), vget_high_u32(u2.val[0])));
+     *r2 = vreinterpretq_u16_u32(vcombine_u32(vget_low_u32(u0.val[1]), vget_low_u32(u2.val[1])));
+-    *r3 = vreinterpretq_u16_u32(vcombine_u32(vget_low_u32(u1.val[1]), vget_low_u32(u3.val[1])));
+-    *r4 = vreinterpretq_u16_u32(vcombine_u32(vget_high_u32(u0.val[0]), vget_high_u32(u2.val[0])));
++    *r3 = vreinterpretq_u16_u32(vcombine_u32(vget_high_u32(u0.val[1]), vget_high_u32(u2.val[1])));
++    *r4 = vreinterpretq_u16_u32(vcombine_u32(vget_low_u32(u1.val[0]), vget_low_u32(u3.val[0])));
+     *r5 = vreinterpretq_u16_u32(vcombine_u32(vget_high_u32(u1.val[0]), vget_high_u32(u3.val[0])));
+-    *r6 = vreinterpretq_u16_u32(vcombine_u32(vget_high_u32(u0.val[1]), vget_high_u32(u2.val[1])));
++    *r6 = vreinterpretq_u16_u32(vcombine_u32(vget_low_u32(u1.val[1]), vget_low_u32(u3.val[1])));
+     *r7 = vreinterpretq_u16_u32(vcombine_u32(vget_high_u32(u1.val[1]), vget_high_u32(u3.val[1])));
+ }
+
+-static ALWAYS_INLINE void davs2_deblock_filter_luma_8x1_neon(uint16x8_t *L2, uint16x8_t *L1, uint16x8_t *L0,
++static ALWAYS_INLINE bool davs2_deblock_filter_luma_8x1_neon(uint16x8_t *L2, uint16x8_t *L1, uint16x8_t *L0,
+                                                               uint16x8_t *R0, uint16x8_t *R1, uint16x8_t *R2,
+                                                               int flag0, int flag1, int alpha, int beta)
+@@ -414,4 +418,9 @@
+     uint16x8_t base = vandq_u16(active, vandq_u16(vcgtq_u16(abs_delta, c1), vcltq_u16(abs_delta, alpha_v)));
+
++#ifdef __wasm_simd128__
++    if (!wasm_v128_any_true((v128_t)base)) {
++        return false;
++    }
++#endif
+     uint16x8_t flat_l = vandq_u16(vcltq_u16(vabdq_u16(l1, l0), beta_v), c2);
+     uint16x8_t flat_r = vandq_u16(vcltq_u16(vabdq_u16(r1, r0), beta_v), c2);
+@@ -430,4 +439,9 @@
+     fs = vbslq_u16(vceqq_u16(flt, c3), fs3, fs);
+     fs = vandq_u16(fs, base);
++#ifdef __wasm_simd128__
++    if (!wasm_v128_any_true((v128_t)fs)) {
++        return false;
++    }
++#endif
+
+     uint16x8_t l0w = l0, l1w = l1, l2w = l2;
+@@ -509,4 +523,5 @@
+     *R1 = r1w;
+     *R2 = r2w;
++    return true;
+ }
+
+@@ -549,5 +564,5 @@
+ }
+
+-static ALWAYS_INLINE void davs2_deblock_filter_chroma_uv_8x1_neon(uint16x8_t *L2, uint16x8_t *L1, uint16x8_t *L0,
++static ALWAYS_INLINE bool davs2_deblock_filter_chroma_uv_8x1_neon(uint16x8_t *L2, uint16x8_t *L1, uint16x8_t *L0,
+                                                                    uint16x8_t *R0, uint16x8_t *R1, uint16x8_t *R2,
+                                                                    int flag0, int flag1, int alpha, int beta)
+@@ -568,4 +583,9 @@
+     uint16x8_t base = vandq_u16(active, vandq_u16(vcgtq_u16(abs_delta, c1), vcltq_u16(abs_delta, alpha_v)));
+
++#ifdef __wasm_simd128__
++    if (!wasm_v128_any_true((v128_t)base)) {
++        return false;
++    }
++#endif
+     uint16x8_t flat_l = vandq_u16(vcltq_u16(vabdq_u16(l1, l0), beta_v), c2);
+     uint16x8_t flat_r = vandq_u16(vcltq_u16(vabdq_u16(r1, r0), beta_v), c2);
+@@ -582,4 +602,9 @@
+     fs = vbslq_u16(vceqq_u16(flt, c4), fs4, fs);
+     fs = vandq_u16(fs, base);
++#ifdef __wasm_simd128__
++    if (!wasm_v128_any_true((v128_t)fs)) {
++        return false;
++    }
++#endif
+
+     uint16x8_t l0w = l0, l1w = l1;
+@@ -623,4 +648,5 @@
+     *R0 = r0w;
+     *R1 = r1w;
++    return true;
+ }
+
+@@ -634,5 +660,7 @@
+     uint16x8_t r2 = davs2_deblock_load_uv4_neon(src_u + 2 * stride, src_v + 2 * stride);
+
+-    davs2_deblock_filter_chroma_uv_8x1_neon(&l2, &l1, &l0, &r0, &r1, &r2, flt_flag[0], flt_flag[1], alpha, beta);
++    if (!davs2_deblock_filter_chroma_uv_8x1_neon(&l2, &l1, &l0, &r0, &r1, &r2, flt_flag[0], flt_flag[1], alpha, beta)) {
++        return;
++    }
+
+     davs2_deblock_store_uv4_neon(src_u - 2 * stride, src_v - 2 * stride, l1);
+@@ -651,5 +679,7 @@
+     uint16x8_t r2 = vcombine_u16(davs2_deblock_load_col4_neon(src_u + 2, stride), davs2_deblock_load_col4_neon(src_v + 2, stride));
+
+-    davs2_deblock_filter_chroma_uv_8x1_neon(&l2, &l1, &l0, &r0, &r1, &r2, flt_flag[0], flt_flag[1], alpha, beta);
++    if (!davs2_deblock_filter_chroma_uv_8x1_neon(&l2, &l1, &l0, &r0, &r1, &r2, flt_flag[0], flt_flag[1], alpha, beta)) {
++        return;
++    }
+
+     davs2_deblock_store_col4_neon(src_u - 2, stride, vget_low_u16(l1));
+@@ -672,5 +702,7 @@
+     uint16x8_t r2 = vld1q_u16(src + 2 * stride);
+
+-    davs2_deblock_filter_luma_8x1_neon(&l2, &l1, &l0, &r0, &r1, &r2, flt_flag[0], flt_flag[1], alpha, beta);
++    if (!davs2_deblock_filter_luma_8x1_neon(&l2, &l1, &l0, &r0, &r1, &r2, flt_flag[0], flt_flag[1], alpha, beta)) {
++        return;
++    }
+
+     vst1q_u16(src - 3 * stride, l2);
+@@ -694,5 +726,7 @@
+
+     davs2_transpose_u16_8x8_neon(&r0, &r1, &r2, &r3, &r4, &r5, &r6, &r7);
+-    davs2_deblock_filter_luma_8x1_neon(&r0, &r1, &r2, &r3, &r4, &r5, flt_flag[0], flt_flag[1], alpha, beta);
++    if (!davs2_deblock_filter_luma_8x1_neon(&r0, &r1, &r2, &r3, &r4, &r5, flt_flag[0], flt_flag[1], alpha, beta)) {
++        return;
++    }
+     davs2_transpose_u16_8x8_neon(&r0, &r1, &r2, &r3, &r4, &r5, &r6, &r7);
+
 diff -ruN a/source/common/decoder.cc b/source/common/decoder.cc
 --- a/source/common/decoder.cc	2026-12-29 01:37:24
 +++ b/source/common/decoder.cc	2026-12-29 01:37:24
@@ -501,6 +648,128 @@ diff -ruN a/source/common/intra.cc b/source/common/intra.cc
  
  #undef ANG_X_OFFSET
  #undef ANG_XY_OFFSET
+diff -ruN a/source/common/mc.cc b/source/common/mc.cc
+--- a/source/common/mc.cc
++++ b/source/common/mc.cc
+@@ -381,4 +381,5 @@
+ }
+
++#ifndef __wasm_simd128__
+ static void intpl_chroma_block_hor_neon(pel_t *dst, int i_dst, pel_t *src, int i_src, int width, int height, int8_t const *coeff)
+ {
+@@ -539,4 +540,6 @@
+ }
+
++#endif
++
+ static void intpl_chroma_block_ext_neon(pel_t *dst, int i_dst, pel_t *src, int i_src, int width, int height, const int8_t *coeff_h, const int8_t *coeff_v)
+ {
+@@ -695,4 +698,87 @@
+ #endif
+
++#if defined(__wasm_simd128__) && ARCH_AARCH64 && HIGH_BIT_DEPTH
++#include <wasm_simd128.h>
++
++// Each dot product handles two taps for four output pixels. Horizontal
++// loads already pair adjacent samples; vertical pairs need interleaving.
++template<int taps, bool vertical, int shift, typename Output, typename Input>
++static inline void filter_wasm(Output *dst, int dst_stride, const Input *src, int src_stride,
++                               int width, int height, const int8_t *coeff)
++{
++    // Only the horizontal pass of a 2D 10-bit filter produces signed samples.
++    const bool intermediate = shift == 2;
++    const int step = vertical ? src_stride : 1;
++    const int rounding = 1 << (shift - 1);
++    const v128_t limit = wasm_i16x8_splat(max_pel_value);
++    v128_t weights[taps / 2];
++    for (int k = 0; k < taps; k += 2) {
++        const int16_t a = coeff[k], b = coeff[k + 1];
++        weights[k / 2] = wasm_i16x8_make(a, b, a, b, a, b, a, b);
++    }
++
++    src -= (taps / 2 - 1) * step;
++    for (int y = 0; y < height; y++) {
++        int x = 0;
++        for (; x + 8 <= width; x += 8) {
++            v128_t lo = wasm_i32x4_splat(rounding);
++            v128_t hi = lo;
++#pragma clang loop unroll(full)
++            for (int k = 0; k < taps; k += 2) {
++                const Input *p = src + x + k * step;
++                const v128_t a = wasm_v128_load(p);
++                const v128_t b = wasm_v128_load(p + step);
++                const v128_t left = vertical ? wasm_i16x8_shuffle(a, b, 0, 8, 1, 9, 2, 10, 3, 11) : a;
++                const v128_t right = vertical ? wasm_i16x8_shuffle(a, b, 4, 12, 5, 13, 6, 14, 7, 15) : b;
++                lo = wasm_i32x4_add(lo, wasm_i32x4_dot_i16x8(left, weights[k / 2]));
++                hi = wasm_i32x4_add(hi, wasm_i32x4_dot_i16x8(right, weights[k / 2]));
++            }
++            lo = wasm_i32x4_shr(lo, shift);
++            hi = wasm_i32x4_shr(hi, shift);
++            v128_t pixels = intermediate ? wasm_i16x8_narrow_i32x4(lo, hi)
++                                         : wasm_u16x8_min(wasm_u16x8_narrow_i32x4(lo, hi), limit);
++            if (!vertical) {
++                pixels = wasm_i16x8_shuffle(pixels, pixels, 0, 4, 1, 5, 2, 6, 3, 7);
++            }
++            wasm_v128_store(dst + x, pixels);
++        }
++        for (; x < width; x++) {
++            int sum = rounding;
++            for (int k = 0; k < taps; k++) {
++                sum += src[x + k * step] * coeff[k];
++            }
++            const int value = sum >> shift;
++            dst[x] = intermediate ? value : DAVS2_CLIP1(value);
++        }
++        src += src_stride;
++        dst += dst_stride;
++    }
++}
++
++template<int taps, bool vertical>
++static void interpolate_wasm(pel_t *dst, int dst_stride, pel_t *src, int src_stride,
++                             int width, int height, const int8_t *coeff)
++{
++    filter_wasm<taps, vertical, 6>(dst, dst_stride, src, src_stride, width, height, coeff);
++}
++
++template<int taps>
++static void interpolate_2d_wasm(pel_t *dst, int dst_stride, pel_t *src, int src_stride,
++                                int width, int height, const int8_t *horizontal, const int8_t *vertical)
++{
++    if (g_bit_depth != 10) {
++        const auto fallback = taps == 8 ? intpl_luma_block_ext_neon : intpl_chroma_block_ext_neon;
++        fallback(dst, dst_stride, src, src_stride, width, height, horizontal, vertical);
++        return;
++    }
++    const int stride = taps == 8 ? 64 : 32;
++    const int top = taps / 2 - 1;
++    ALIGN16(mct_t tmp[(stride + taps - 1) * stride]);
++    filter_wasm<taps, false, 2>(tmp, stride, src - top * src_stride, src_stride,
++                                width, height + taps - 1, horizontal);
++    filter_wasm<taps, true, 10>(dst, dst_stride, tmp + top * stride, stride, width, height, vertical);
++}
++#endif
++
+ /* ---------------------------------------------------------------------------
+  */
+@@ -1085,5 +1171,16 @@
+     pf->intpl_chroma_ext[1] = intpl_chroma_block_ext_c;
+
+-#if ARCH_AARCH64 && HIGH_BIT_DEPTH
++#if defined(__wasm_simd128__) && ARCH_AARCH64 && HIGH_BIT_DEPTH
++    for (int part = 0; part < 2; part++) {
++        for (int phase = 0; phase < 3; phase++) {
++            pf->intpl_luma_hor[part][phase] = interpolate_wasm<8, false>;
++            pf->intpl_luma_ver[part][phase] = interpolate_wasm<8, true>;
++        }
++        pf->intpl_chroma_hor[part] = interpolate_wasm<4, false>;
++        pf->intpl_chroma_ver[part] = interpolate_wasm<4, true>;
++        pf->intpl_luma_ext[part] = interpolate_2d_wasm<8>;
++        pf->intpl_chroma_ext[part] = interpolate_2d_wasm<4>;
++    }
++#elif ARCH_AARCH64 && HIGH_BIT_DEPTH
+     if (cpuid & DAVS2_CPU_NEON) {
+         pf->intpl_luma_ver[0][0] = intpl_luma_block_ver_neon;
 diff -ruN a/source/common/osdep.h b/source/common/osdep.h
 --- a/source/common/osdep.h	2026-12-29 01:37:24
 +++ b/source/common/osdep.h	2026-12-29 01:37:24

@@ -34,7 +34,8 @@ if [ ! -f "$DAVS2_SRC/source/davs2.h" ] || [ ! -f "$DAVS2_SRC/build/linux/config
   exit 1
 fi
 if ! grep -q "__EMSCRIPTEN__" "$DAVS2_SRC/source/common/osdep.h" ||
-   ! grep -q "task_done" "$DAVS2_SRC/source/common/davs2.cc"; then
+   ! grep -q "task_done" "$DAVS2_SRC/source/common/davs2.cc" ||
+   ! grep -q "interpolate_2d_wasm" "$DAVS2_SRC/source/common/mc.cc"; then
   echo "DAVS2_SRC needs the latest WASM patches. Run 'npm run setup' or apply patches/davs2-wasm.patch" >&2
   echo "after the FFmpegSharedLibraries davs2-10bit patches (see README)." >&2
   exit 1
