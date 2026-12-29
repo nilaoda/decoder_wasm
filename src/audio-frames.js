@@ -113,8 +113,17 @@ export function parseMpegAudioHeader(bytes, offset = 0) {
 
 export function parseAudioFrameHeader(bytes, offset, codec) {
   switch (codec) {
-    case 'ac3': return parseAc3Header(bytes, offset)
-    case 'eac3': return parseEac3Header(bytes, offset)
+    case 'ac3':
+    case 'eac3': {
+      // Both formats share the sync word and bsid position. Some TS muxers
+      // signal legacy AC-3 for a PID carrying E-AC-3 (or a mixture of both).
+      if (offset + 6 > bytes.length || bytes[offset] !== 0x0b || bytes[offset + 1] !== 0x77) return null
+      const bsid = bytes[offset + 5] >> 3
+      if (bsid <= 10) return parseAc3Header(bytes, offset)
+      if (bsid > 16) return null
+      const header = parseEac3Header(bytes, offset)
+      return header && header.strmtyp !== 3 && header.size >= 8 ? header : null
+    }
     case 'aac': return parseAdts(bytes, offset)
     case 'aac-latm': {
       if (offset + 3 > bytes.length || bytes[offset] !== 0x56 || (bytes[offset + 1] & 0xe0) !== 0xe0) return null

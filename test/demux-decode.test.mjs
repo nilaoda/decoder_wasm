@@ -112,6 +112,19 @@ test('TS demuxer extracts AC-3/E-AC-3 ES frames from ATSC and DVB signalling', (
   }
 })
 
+test('Dolby sync frames use their own bitstream ID even when the PMT disagrees', () => {
+  const [ac3] = makeAudioFrames('ac3')
+  const [eac3] = makeAudioFrames('eac3')
+  const invalid = Uint8Array.of(0x0b, 0x77, 0, 0, 16, 0xf8)
+  for (const streamType of [0x81, 0x87]) {
+    const ts = buildTs({ streamType, frames: [invalid, eac3, ac3], framesPerPes: 3 })
+    const demuxer = new TsAudioDemuxer()
+    const output = [...demuxer.push(ts), ...demuxer.flush()]
+    assert.deepEqual(output.map(frame => frame.data), [eac3, ac3])
+    assert.deepEqual(output.map(frame => frame.pts), [90000, 92880])
+  }
+})
+
 test('TS demuxer keeps split headers and previously returned frames', () => {
   const frame = new Uint8Array(128)
   frame.set([0x0b, 0x77])

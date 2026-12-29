@@ -182,6 +182,7 @@ export class WasmPlayer {
       startCtxTime: null,
       scheduledAudioUntil: 0,
       audioFrames: 0,
+      invalidAudio: null,
       audioSampleRate: 0,
       audioChannels: 0,
       readerDone: false,
@@ -646,7 +647,12 @@ export class WasmPlayer {
             return
           }
           session.audioBytes = response.heapBytes
+          if (response.invalidAudio && !session.invalidAudio) {
+            session.invalidAudio = new Error(response.invalidAudio)
+            this.onWarning?.({ code: 'audio-frame-skipped', error: session.invalidAudio })
+          }
           if (response.audio) {
+            session.invalidAudio = null
             this.#scheduleAudio(session, response.audio)
           }
         }
@@ -661,6 +667,7 @@ export class WasmPlayer {
         if (response.audio) {
           this.#scheduleAudio(session, response.audio)
         }
+        if (session.audioOnly && !session.audioFrames && session.invalidAudio) throw session.invalidAudio
         this.#maybeFinish(session)
       } catch (error) {
         if (!session.stopped) {

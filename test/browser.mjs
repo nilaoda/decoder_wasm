@@ -3,6 +3,8 @@ import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
+import { buildTs } from './ts-builder.mjs'
+import { splitFrames } from '../src/audio-frames.js'
 
 async function openDemo(t, options) {
   const server = spawn(process.execPath, ['scripts/serve-demo.mjs'], {
@@ -103,6 +105,40 @@ test('Offline WASM playback renders video, seeks, stops and releases its workers
   }, [...ts.subarray(0, 188 * 16)])
   assert.deepEqual(failed, { cancelled: 1, locked: false })
   assert.deepEqual(errors, [])
+})
+
+test('Playback skips an invalid AC-3 packet and schedules the following audio', { timeout: 20000 }, async t => {
+  const audio = execFileSync(process.env.FFMPEG_BIN || 'ffmpeg', [
+    '-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+    '-t', '1', '-c:a', 'ac3', '-f', 'ac3', 'pipe:1',
+  ])
+  const frames = splitFrames(audio, 'ac3').frames.map(frame => frame.data)
+  frames[0].fill(0, 6) // Preserve the sync word and frame length.
+  const ts = buildTs({ frames, streamType: 0x81 })
+  const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
+  await page.goto(url)
+  const result = await page.evaluate(async bytes => {
+    const { createPlayer } = await import('../player/index.js')
+    const warnings = []
+    let scheduled = 0
+    const done = Promise.withResolvers()
+    const player = await createPlayer({
+      source: new Blob([new Uint8Array(bytes)]),
+      onWarning: event => warnings.push(event.code),
+      onStats: stats => { scheduled = stats.audioFrames },
+      onStateChange: state => { if (state.status === 'ended') done.resolve() },
+      onError: done.reject,
+    })
+    try {
+      await player.play()
+      await done.promise
+      return { warnings, scheduled }
+    } finally {
+      player.destroy()
+    }
+  }, [...ts])
+  assert.deepEqual(result.warnings, ['audio-frame-skipped'])
+  assert.ok(result.scheduled > 0)
 })
 
 test('Threaded AVS2 playback recycles pictures across pause and resume', {

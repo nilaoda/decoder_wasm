@@ -159,21 +159,39 @@ async function handleInit(msg) {
   return { info: state }
 }
 
+// AVERROR_INVALIDDATA is recoverable for a single framed AC-3/E-AC-3 packet.
+// Keep the decoder and its clock alive for the next sync frame.
+const AVERROR_INVALIDDATA = -1094995529
+
+function decodePacket(activeDecoder, item) {
+  try {
+    return activeDecoder.decode(new Uint8Array(item.data), item.pts ?? 0)
+  } catch (error) {
+    if (error.code !== AVERROR_INVALIDDATA || (state.kind !== 'ac3' && state.kind !== 'eac3')) {
+      throw error
+    }
+    state.invalidAudio = error
+    return []
+  }
+}
+
 function handleFrames(msg) {
   if (!state) throw new Error('Decoder worker is not initialized')
   if (msg.recycled) recycle(msg.recycled)
   copyMs = 0
   const activeDecoder = ensureDecoder()
   const started = performance.now()
+  state.invalidAudio = null
   const frames = msg.type === 'flush'
     ? activeDecoder.flush()
-    : activeDecoder.decode(new Uint8Array(msg.data), msg.pts ?? 0)
+    : decodePacket(activeDecoder, msg)
   const heapBytes = loaded.module.HEAPU8.byteLength
   if (audioCodecs.includes(state.kind)) {
     const serialized = serializeAudioFrame(frames[0], frames[0]?.pts)
     return {
       heapBytes,
       audio: serialized?.audio ?? null,
+      invalidAudio: state.invalidAudio?.message,
       transfer: serialized?.transfer ?? [],
       decodeMs: performance.now() - started,
     }
@@ -207,6 +225,7 @@ function handleBenchmark(msg) {
   closeDecoder()
   const activeDecoder = ensureDecoder()
   const items = msg.frames ?? []
+  state.invalidAudio = null
   copyMs = 0
   let outputFrames = 0
   let decodedSamples = 0
@@ -234,9 +253,10 @@ function handleBenchmark(msg) {
 
   const started = performance.now()
   for (const item of items) {
-    count(activeDecoder.decode(new Uint8Array(item.data), item.pts ?? 0))
+    count(decodePacket(activeDecoder, item))
   }
   count(activeDecoder.flush())
+  if (!outputFrames && state.invalidAudio) throw state.invalidAudio
   const decodeMs = performance.now() - started
   let rawFps = null
   if (state.kind === 'avs2') {
