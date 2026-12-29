@@ -49,11 +49,18 @@ test('Offline WASM playback renders video, seeks, stops and releases its workers
     return (await cache.keys()).filter(request => request.url.endsWith('.wasm.gz')).length
   })
   assert.equal(modules, 9)
+  // Chrome lacks the iOS audio session policy. Exercise its lifetime across
+  // playback, worker replacement on seek, and stop using the real audio graph.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'audioSession', { value: { type: 'auto' } })
+  })
+  const audioSessionType = () => page.evaluate(() => navigator.audioSession.type)
   await page.setInputFiles('#fileInput', { name: 'test.ts', mimeType: 'video/mp2t', buffer: ts })
   await page.selectOption('#engineSelect', 'wasm')
   await page.click('#btnPlay')
   await page.waitForFunction(() => document.querySelector('#playerOverlay').textContent.includes('160×120'))
   assert.equal(page.workers().length, 2)
+  assert.equal(await audioSessionType(), 'playback')
   await page.click('#btnPause')
   await page.waitForFunction(() => document.querySelector('#btnPause').textContent === '继续')
   const oldWorkers = page.workers().map(worker => once(worker, 'close'))
@@ -64,10 +71,12 @@ test('Offline WASM playback renders video, seeks, stops and releases its workers
   await page.click('#btnPause')
   await page.waitForFunction(() => document.querySelector('#playerOverlay').textContent.includes('160×120'))
   assert.equal(page.workers().length, 2)
+  assert.equal(await audioSessionType(), 'playback')
   const stopped = page.workers().map(worker => once(worker, 'close'))
   await page.click('#btnStop')
   await Promise.all(stopped)
   assert.equal(page.workers().length, 0)
+  assert.equal(await audioSessionType(), 'auto')
 
   // Probe succeeded but the worker cannot load its module. The SDK owns
   // the live reader even before the first playback read.

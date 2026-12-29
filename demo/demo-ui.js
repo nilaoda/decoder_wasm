@@ -1,3 +1,4 @@
+import { enableHdrOutput } from '../player/yuv-renderer.js'
 import { CODEC_LABELS } from '../player/ts-utils.js'
 
 export const dom = {}
@@ -81,13 +82,13 @@ export function initCapabilities() {
 
   const hasSharedArrayBuffer = typeof SharedArrayBuffer !== 'undefined'
   const crossOriginIsolated = window.crossOriginIsolated === true
-  let hasWebGl2 = false
+  let gl = null
   try {
-    const testCanvas = document.createElement('canvas')
-    hasWebGl2 = testCanvas.getContext('webgl2') !== null
+    gl = document.createElement('canvas').getContext('webgl2')
   } catch {
-    hasWebGl2 = false
+    // WebGL may be disabled.
   }
+  const hasWebGl2 = Boolean(gl)
   const mpegtsLoaded = Boolean(window.mpegts)
   let mpegtsVersion = '未加载'
   if (mpegtsLoaded) {
@@ -102,24 +103,13 @@ export function initCapabilities() {
   addChip('SharedArrayBuffer', hasSharedArrayBuffer)
   addChip('跨源隔离', crossOriginIsolated, 'COOP/COEP 跨源隔离')
   addChip('WebGL2', hasWebGl2)
-  let hasHdrCanvas = false
-  try {
-    const canvas = document.createElement('canvas')
-    if (typeof canvas.configureHighDynamicRange === 'function') {
-      const gl = canvas.getContext('webgl2')
-      if (gl) {
-        canvas.configureHighDynamicRange({ mode: 'extended', colorSpace: 'rec2100-hlg' })
-        gl.drawingBufferColorSpace = 'rec2100-hlg'
-        hasHdrCanvas = gl.drawingBufferColorSpace === 'rec2100-hlg'
-      }
-    }
-  } catch {
-    hasHdrCanvas = false
-  }
+  const hdrModes = []
+  if (gl && enableHdrOutput(gl, 'rec2100-hlg')) hdrModes.push('HLG')
+  if (gl && enableHdrOutput(gl, 'rec2100-pq')) hdrModes.push('PQ')
   addChip(
-    'HDR Canvas',
-    hasHdrCanvas,
-    '浏览器支持 Canvas HDR 时，AVS2 HLG/PQ 交给系统 HDR 管线输出',
+    hdrModes.length ? `WebGL HDR · ${hdrModes.join(' / ')}` : 'WebGL HDR 不可用',
+    hdrModes.length > 0,
+    'AVS2 原生 HDR 需要 WebGL 支持 Rec.2100 色彩空间和扩展动态范围',
   )
 
   const warnings = []

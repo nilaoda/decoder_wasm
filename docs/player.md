@@ -10,7 +10,7 @@ npm run demo
 
 打开终端显示的播放器地址（默认 `http://localhost:4173/demo/`），拖入自己的 188 字节包长 MPEG-TS 文件，选择音视频轨道并点击播放按钮。文件在浏览器本地读取。端口被占用时可运行 `PORT=4174 npm run demo`。
 
-在 iPhone 或 iPad 上，点「打开文件」并选择「选取文件」，从「文件」中打开 TS 录像。播放器会读取文件内容识别轨道。
+在 iPhone 或 iPad 上，点「打开文件」并选择「选取文件」，从「文件」中打开 TS 录像。播放器会读取文件内容识别轨道。有音轨的 Web Audio 播放会在支持 Audio Session API 的浏览器中请求媒体播放模式。若静音开关仍影响声音，可关闭系统静音模式并检查媒体音量。
 
 使用 `npm run demo` 打开播放器后，可按节目选择音视频轨道。播放 AVS+、AVS2 或 MPEG-2 时选择 WASM，播放 HEVC 时选择 mpegts.js。H.264 可以切换两种引擎。WASM 可直接解码 AAC 和 MPEG Audio，H.264 搭配 AAC 时默认使用 mpegts.js。
 
@@ -51,7 +51,7 @@ npm run demo
   - `YuvRenderer.render(frame, { deinterlace: true, field: 0 | 1 })`：`field=0` 为上场（偶数行）、`field=1` 为下场的去隔行渲染；不传选项时与原有整帧渲染完全一致。
   - `Mpeg2Decoder`、`AvsPlusDecoder` 与 `H264Decoder` 输出帧包含 `interlaced` / `topFieldFirst` / `repeatPict`，上层可据此自行决定是否启用去隔行。
 
-本地服务器会发送 COOP/COEP 响应头。通过 `localhost` 启动后，可以在页面顶部查看跨源隔离、SharedArrayBuffer、WebGL2 和 HDR Canvas 的检测结果。普通局域网 HTTP 地址会触发 AVS2 单线程回退。
+本地服务器会发送 COOP/COEP 响应头。通过 `localhost` 启动后，可以在页面顶部查看跨源隔离、SharedArrayBuffer、WebGL2 和 WebGL HDR 的检测结果。AVS2 画面上的「HLG 片源 · WebGL HDR 不可用」表示已识别 HDR 片源，当前浏览器使用普通画布输出。屏幕和系统视频播放器的 HDR 能力与 WebGL 支持情况可能不同。普通局域网 HTTP 地址会触发 AVS2 单线程回退。
 
 ## GitHub Pages 在线演示
 

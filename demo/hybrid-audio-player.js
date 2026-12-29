@@ -3,6 +3,7 @@
 // clock is aligned to the <video> clock using decoded PES timestamps and the
 // first video DTS/PTS as the shared media timeline origin.
 
+import { createPlaybackAudio } from '../player/playback-audio.js'
 import { DecoderWorkerClient } from '../player/decoder-client.js'
 import { TsStreamParser, readLastPesTiming } from '../player/ts-utils.js'
 
@@ -40,15 +41,12 @@ export class HybridAudioPlayer {
       throw new Error('缺少视频元素或音频轨信息')
     }
 
-    const ctx = new AudioContext()
-    const gain = ctx.createGain()
-    gain.gain.value = this.volume
-    gain.connect(ctx.destination)
-    const resumePromise = ctx.state === 'running' ? Promise.resolve() : ctx.resume()
+    const { ctx, gain, resumePromise, releaseAudioSession } = createPlaybackAudio(this.volume, true)
     const state = {
       stopped: false,
       ctx,
       gain,
+      releaseAudioSession,
       file,
       audioTrack,
       worker: null,
@@ -115,6 +113,7 @@ export class HybridAudioPlayer {
       return
     }
     state.stopped = true
+    state.releaseAudioSession?.()
     this.state = null
     if (state.handlers && this.video) {
       for (const [name, handler] of Object.entries(state.handlers)) {

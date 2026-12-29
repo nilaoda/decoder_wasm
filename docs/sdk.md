@@ -38,6 +38,7 @@ async function start(url, live) {
 
 - AVS2 默认使用 `threads: 'auto'`。浏览器报告 1、2–4、5–7、8–11、12 个及以上逻辑处理器时，分别选用 1、2、4、6、8 线程。可传入 1–8 手动指定。缺少跨源隔离或共享内存时回退到单线程。
 - `onStats` 的 `frameCopyMs` 表示 AVS2 多线程每帧平均画面复制耗时，`renderSubmitMs` 表示每次 WebGL 纹理上传和绘制提交的平均耗时，单位均为毫秒，无相应数据时为 `null`。GPU 异步执行时间另计。
+- 支持 Audio Session API 且宿主使用 `auto` 时，播放器为有音轨的 Web Audio 播放请求 `playback`，最后一个实例停止或结束时恢复 `auto`。宿主显式设置的其他会话类型优先。
 - `player.pause()` 暂停，`await player.play()` 继续。音量范围为 0 到 1，静音使用 `setMuted(true)`。
 - 录像支持 `await player.seek(seconds)` 和 `await player.seekBytes(offset)`。时间定位根据时长估算字节位置并扫描关键帧，变码率录像可能存在偏差。字节跳转从关键帧开始。无法从 PCR 或 PTS 确定时长时，`seek(seconds)` 抛出 `UnknownDurationError`，其 `code` 为 `DURATION_UNKNOWN`。宿主有外部时长时，可按 `Math.floor(seconds / duration * fileSize)` 计算偏移并调用 `seekBytes(offset)`。网络和 Range 错误会单独抛出。跳转时保留上一帧，暂停时可预览。
 - 再次调用 `open()` 切换源。调用 `stop()` 关闭当前数据源和 Worker，调用 `destroy()` 额外释放渲染器。组件卸载时调用 `destroy()`，也可以传入 `signal` 取消。顺序流耗尽或关闭后，重新连接需要传入新流。

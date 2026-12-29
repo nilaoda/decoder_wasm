@@ -37,6 +37,7 @@ player/
   source.js             HTTP、Range、Blob 和顺序流输入
   live-buffer.js        直播队列与时间轴恢复
   audio-remuxer.js      独立 TS 音频转码器
+  playback-audio.js     Web Audio 上下文与媒体播放会话管理
   ts-utils.js           TS 节目探测、流式 ES 提取（H.264/AVS+/AVS2/MPEG-2、AC-3/E-AC-3/AAC/MPEG Audio）
   decoder-worker.js     浏览器 Worker 中的 WASM 解码与基准 RPC 后端
   decoder-client.js     主线程 RPC 客户端

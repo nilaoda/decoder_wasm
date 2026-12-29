@@ -3,6 +3,7 @@
 // WebAudio. The AudioContext clock drives both audio scheduling and video
 // presentation timing.
 
+import { createPlaybackAudio } from './playback-audio.js'
 import { LiveBuffer } from './live-buffer.js'
 import { readChunks, waitForResult } from './source.js'
 import { DecoderWorkerClient } from './decoder-client.js'
@@ -141,11 +142,7 @@ export class WasmPlayer {
       throw new Error('没有可用于 WASM 播放的轨道')
     }
 
-    const ctx = new AudioContext()
-    const gain = ctx.createGain()
-    gain.gain.value = this.volume
-    gain.connect(ctx.destination)
-    const resumePromise = ctx.state === 'running' ? Promise.resolve() : ctx.resume()
+    const { ctx, gain, resumePromise, releaseAudioSession } = createPlaybackAudio(this.volume, Boolean(audioTrack))
     const session = {
       stopped: false,
       paused,
@@ -154,6 +151,7 @@ export class WasmPlayer {
       hasVideo,
       ctx,
       gain,
+      releaseAudioSession,
       file,
       source,
       controller: new AbortController(),
@@ -263,6 +261,7 @@ export class WasmPlayer {
           if (session.stopped || !hasVideo) throw error
           session.audioWorker?.close()
           session.audioWorker = null
+          session.releaseAudioSession?.()
           session.audioCodec = null
           session.audioDone = true
           audioTrack = null
@@ -935,6 +934,7 @@ export class WasmPlayer {
   }
 
   #cleanupSession(session) {
+    session.releaseAudioSession?.()
     session.controller.abort()
     session.wakeVideo?.()
     session.scheduledSources.clear()

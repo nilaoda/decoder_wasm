@@ -851,7 +851,7 @@ function handleWasmStats(stats) {
     dom.playerOverlay.hidden = false
     const hdrTag = stats.hdrMode
       ? ` · HDR ${stats.hdrMode}`
-      : (stats.hdrRequested ? ' · HDR 未启用' : '')
+      : (stats.hdrRequested ? ` · ${stats.colorSpace.transfer === 16 ? 'PQ' : 'HLG'} 片源 · WebGL HDR 不可用` : '')
     dom.playerOverlay.textContent = `${stats.width}×${stats.height} ${stats.bitDepth}-bit${hdrTag}${deinterlaceTag}`
     const audioFrames = stats.audioFrames > 0 ? ` · 音频 ${stats.audioFrames} 帧` : ''
     dom.playerInfo.textContent = `${currentFile?.name ?? ''} · WASM ${codecText} · ${audioText} · 解码 ${stats.decodedFrames} 帧 / 渲染 ${stats.renderedFrames} ${deinterlaced ? '场' : '帧'}${audioFrames}`

@@ -182,6 +182,44 @@ function createProgram(gl, fragmentSource) {
   return program
 }
 
+function resetHdrOutput(gl) {
+  try {
+    if (typeof gl.drawingBufferToneMapping === 'function') {
+      gl.drawingBufferToneMapping({ mode: 'standard' })
+    } else {
+      gl.canvas.configureHighDynamicRange?.({ mode: 'default' })
+    }
+  } catch {
+    // Color space and dynamic range can be reset independently.
+  }
+  try {
+    gl.drawingBufferColorSpace = 'srgb'
+  } catch {
+    // The context may have been lost.
+  }
+}
+
+// Use the same checks for the environment panel and the actual WebGL target.
+export function enableHdrOutput(gl, space) {
+  if (!('drawingBufferColorSpace' in gl)) return false
+  try {
+    gl.drawingBufferColorSpace = space
+    // WebKit may silently ignore Rec. 2100 assignments.
+    if (gl.drawingBufferColorSpace === space) {
+      if (typeof gl.drawingBufferToneMapping === 'function') {
+        if (gl.drawingBufferToneMapping({ mode: 'extended' })?.mode === 'extended') return true
+      } else if (typeof gl.canvas.configureHighDynamicRange === 'function') {
+        gl.canvas.configureHighDynamicRange({ mode: 'extended', colorSpace: space })
+        return true
+      }
+    }
+  } catch {
+    // Rec. 2100 or extended range may be disabled by the browser.
+  }
+  resetHdrOutput(gl)
+  return false
+}
+
 export class YuvRenderer {
   constructor(canvas) {
     this.canvas = canvas
@@ -205,8 +243,7 @@ export class YuvRenderer {
     this.lastUploadedFrame = null
     this.hdrMode = null
     this.hdrRequested = false
-    this.hdrSupported = true
-    this.currentBufferColorSpace = 'srgb'
+    this.requestedColorSpace = 'srgb'
 
     this.vao = gl.createVertexArray()
     gl.bindVertexArray(this.vao)
@@ -300,52 +337,16 @@ export class YuvRenderer {
       && color.matrix === 8
       && !color.fullRange
     this.hdrRequested = isHdr
-    let targetSpace = 'srgb'
-    let hdrMode = null
-    if (isHdr && this.hdrSupported) {
-      const requested = color.transfer === 16 ? 'rec2100-pq' : 'rec2100-hlg'
-      if (typeof this.canvas.configureHighDynamicRange !== 'function') {
-        this.hdrSupported = false
-      } else {
-        try {
-          if (this.currentBufferColorSpace !== requested) {
-            this.canvas.configureHighDynamicRange({ mode: 'extended', colorSpace: requested })
-          }
-          this.gl.drawingBufferColorSpace = requested
-          if (this.gl.drawingBufferColorSpace === requested) {
-            targetSpace = requested
-            hdrMode = color.transfer === 16 ? 'PQ' : 'HLG'
-          } else {
-            this.hdrSupported = false
-          }
-        } catch {
-          this.hdrSupported = false
-          try {
-            this.canvas.configureHighDynamicRange({ mode: 'default' })
-          } catch {
-            // Ignore reset failures.
-          }
-        }
-      }
+    const requested = isHdr ? (color.transfer === 16 ? 'rec2100-pq' : 'rec2100-hlg') : 'srgb'
+    if (requested === this.requestedColorSpace) return
+    this.requestedColorSpace = requested
+    if (!isHdr) {
+      if (this.hdrMode) resetHdrOutput(this.gl)
+      this.hdrMode = null
+      return
     }
-    if (this.currentBufferColorSpace !== targetSpace) {
-      if (targetSpace === 'srgb') {
-        try {
-          if (typeof this.canvas.configureHighDynamicRange === 'function') {
-            this.canvas.configureHighDynamicRange({ mode: 'default' })
-          }
-        } catch {
-          // Ignore reset failures.
-        }
-        try {
-          this.gl.drawingBufferColorSpace = 'srgb'
-        } catch {
-          // Ignore.
-        }
-      }
-      this.currentBufferColorSpace = targetSpace
-    }
-    this.hdrMode = hdrMode
+    const enabled = enableHdrOutput(this.gl, requested)
+    this.hdrMode = enabled ? (color.transfer === 16 ? 'PQ' : 'HLG') : null
   }
 
   #getProgram(key) {
