@@ -4,7 +4,7 @@
 
 ## Player
 
-From a clone or an extracted release, run `npm run demo` and open [the local player](http://localhost:4173/demo/). Select or drop a TS file. Playback uses the local file in the browser. The server enables cross-origin isolation for AVS2 pthreads. The single-thread build works without shared memory. H.265 playback depends on browser and system support.
+From a clone or an extracted release, run `npm run demo` and open the URL printed in the terminal (default `http://localhost:4173/demo/`). Select or drop a TS file. Playback uses the local file in the browser. The server enables cross-origin isolation for AVS2 pthreads. The single-thread build works without shared memory. H.265 playback depends on browser and system support.
 
 The WASM player renders video with WebGL2 and schedules PCM using Web Audio. The render rate uses a rolling window of roughly two seconds. WASM playback counts WebGL draws. MSE playback counts frames submitted to the compositor through `requestVideoFrameCallback`. Browsers without this API show only the dropped frame count for MSE. The MSE path can transcode AC-3 or E-AC-3 to stereo AAC. Seeking uses a byte estimate and a keyframe scan, so variable bitrate streams may land near the requested time.
 

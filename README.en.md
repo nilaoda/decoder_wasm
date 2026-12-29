@@ -12,7 +12,7 @@ With Node.js 22 or later, run this command from the project root.
 npm run demo
 ```
 
-Open the [local player](http://localhost:4173/demo/), drop a TS file with 188-byte packets and select your tracks. The browser reads the file locally.
+Open the URL printed in the terminal, drop a TS file with 188-byte packets and select your tracks. The browser reads the file locally.
 
 The demo server enables cross-origin isolation for multithreaded AVS2. HEVC playback requires browser and OS support through MSE. The player can transcode AC-3 and E-AC-3 to stereo AAC in real time.
 
