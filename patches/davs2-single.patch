@@ -43,44 +43,36 @@
  
 --- a/source/common/davs2.cc
 +++ b/source/common/davs2.cc
-@@ -264,5 +264,5 @@
+@@ -264,14 +264,9 @@
   */
  static
 -davs2_outpic_t *output_list_get_one_output_picture(davs2_mgr_t *mgr, int wait)
 +davs2_outpic_t *output_list_get_one_output_picture(davs2_mgr_t *mgr)
  {
      davs2_outpic_t *pic   = NULL;
-@@ -287,36 +287,13 @@
+
+     davs2_thread_mutex_lock(&mgr->mutex_mgr);
+-
+-    // A worker publishes its picture before it marks the task complete.
+-    while (wait && !mgr->outpics.pics && mgr->num_active_decoders) {
+-        davs2_thread_cond_wait(&mgr->task_done, &mgr->mutex_mgr);
+-    }
+
+     while (mgr->outpics.pics) {
+@@ -292,19 +287,13 @@
               * 如何保证输出顺序的有效性？需要在输出队列由多少帧时进行输出。
               */
 -            if (frame->i_poc > mgr->outpics.output) {
 -                if (!wait) {
--                    davs2_thread_mutex_unlock(&mgr->mutex_mgr);
--                    return NULL;
+-                    break;
 -                }
--
--                /* the end of the stream occurs */
--                if (mgr->b_flushing &&
--                    mgr->num_frames_in == mgr->num_frames_out + mgr->outpics.num_output_pic) {
--                    mgr->outpics.output++;
+-                // A late worker may still produce the missing picture.
+-                if (mgr->num_active_decoders) {
+-                    davs2_thread_cond_wait(&mgr->task_done, &mgr->mutex_mgr);
 -                    continue;
 -                }
--
--                /* a future frame */
--                int num_delayed_frames = 1;
--
--                pic = mgr->outpics.pics;
--                while (pic->next != NULL) {
--                    num_delayed_frames++;
--                    pic = pic->next;
--                }
--
--                if (num_delayed_frames < 8) {
--                    /* keep waiting */
--                    davs2_thread_mutex_unlock(&mgr->mutex_mgr);
--                    davs2_sleep_ms(1);
--                    davs2_thread_mutex_lock(&mgr->mutex_mgr);
--                    continue;
+-                if (!mgr->b_flushing && mgr->outpics.num_output_pic < 8) {
+-                    break;
 -                }
 +            /* Future pictures have POC >= next COI - picture_reorder_delay.
 +             * Once the head is due, any holes before it are skipped pictures.
@@ -95,33 +87,18 @@
 -            /* 目前输出队列的最小POC与已输出的POC之间间隔较大，将输出POC提前到当前最小POC */
              davs2_log(mgr, DAVS2_LOG_WARNING, "Advance to discontinuous POC: %d\n", frame->i_poc);
              mgr->outpics.output = frame->i_poc;
-@@ -337,26 +314,7 @@
+@@ -325,12 +314,8 @@
  {
      davs2_outpic_t *pic   = NULL;
--    int b_wait_new_frame = mgr->num_frames_in + mgr->num_decoders - mgr->num_frames_out > 8 + mgr->num_aec_thread;
--    int wait_for_output = is_flush || b_wait_new_frame;
+-    // Allow reordered pictures to queue alongside active frame workers.
+-    const int depth = mgr->num_total_thread + DAVS2_MIN(4, mgr->seq_info.picture_reorder_delay);
+-    const int b_wait_new_frame = mgr->num_frames_in - mgr->num_frames_out >= DAVS2_MAX(8, depth);
+-    const int wait_for_output = is_flush || b_wait_new_frame;
 -
--    while (mgr->num_frames_in > mgr->num_frames_out) { /* no more output */
--        if (mgr->new_sps) {
--            memcpy(headerset, &mgr->seq_info.head, sizeof(davs2_seq_info_t));
--            mgr->new_sps = FALSE; /* set flag */
--            out_frame->magic = NULL;
--            return DAVS2_GOT_HEADER;
--        }
--
--        /* check for the next frame */
--        pic = output_list_get_one_output_picture(mgr, wait_for_output);
--
--        if (pic != NULL) {
--            break;
--        }
--        if (!wait_for_output) {
--            return DAVS2_DEFAULT;
--        }
--        davs2_sleep_ms(1);
--    }
 +    UNUSED_PARAMETER(is_flush);
-+    if (mgr->num_frames_in > mgr->num_frames_out && !mgr->new_sps)
+     if (mgr->num_frames_in > mgr->num_frames_out && !mgr->new_sps) {
+-        pic = output_list_get_one_output_picture(mgr, wait_for_output);
 +        pic = output_list_get_one_output_picture(mgr);
- 
+     }
+
      if (pic == NULL) {

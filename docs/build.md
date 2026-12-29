@@ -60,7 +60,7 @@ npm run build           # 依次构建全部模块（含 AVS2 单线程变体）
 - `build-h264.sh`：FFmpeg 仅启用 `h264` 解码器与 libavutil，同样关闭其余组件与线程，`-Os -Wl,--gc-sections -sMALLOC=emmalloc`，输出 `dist/h264_decoder.js` 与 gzip 后的 `.wasm.gz`。
 - `build-aac-encoder.sh`：使用 FFmpeg master（固定提交 `d65878e7`）仅启用 `aac` 编码器与 libavutil，关闭全部 demuxer/muxer/filter/其他组件，`--disable-asm --disable-pthreads`，`-Os -Wl,--gc-sections -sMALLOC=emmalloc`；默认 `FFMPEG_AAC_SRC=$WORK_DIR/ffmpeg-master`，输出 `dist/aac_encoder.js` 与 gzip 后的 `.wasm.gz`。
 - `build-avs2-single.sh`：与 `build-avs2.sh` 共用同一份已打补丁的 davs2 源码（复制到独立目录 `DAVS2_SINGLE_SRC` 后应用 `patches/davs2-single.patch`），以 `--disable-thread --enable-lto`、`-msimd128 -O3 -DARCH_AARCH64=1 -flto` 构建单线程无 pthread 版本，输出 `dist/avs2_single_decoder.{js,wasm.gz}`。
-- `build-avs2.sh`：`em++` 以 `--host=wasm32-unknown-linux-gnu --bit-depth=10` 配置，启用 pthread；编译参数含 `-msimd128 -O3 -DARCH_AARCH64=1 -pthread`，链接参数含 `-pthread -sPTHREAD_POOL_SIZE=8 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=3072MB`，并链接 `src/avs2-refresh.js` 刷新共享内存视图。
+- `build-avs2.sh`：`em++` 以 `--host=wasm32-unknown-linux-gnu --bit-depth=10` 配置，启用 pthread；编译参数含 `-msimd128 -O3 -DARCH_AARCH64=1 -pthread`，链接参数含 `-pthread -sPTHREAD_POOL_SIZE=8 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=3072MB`，并链接 `src/avs2-refresh.js` 刷新共享内存视图。提交线程通过条件变量等待空闲任务和输出帧。多线程解码根据码流的重排延迟为在途帧预留最多 4 个额外位置。使用旧版 davs2 源码树时，先执行 `npm run setup` 更新补丁。
 
 可用环境变量：
 

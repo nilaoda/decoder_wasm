@@ -34,6 +34,11 @@ diff -ruN a/source/common/common.h b/source/common/common.h
  
      davs2_outpic_t     *next;        /* next node */
  };
+@@ -951,3 +953,4 @@
+     davs2_thread_t          thread_output;     /* handle of the frame output thread */
+     davs2_thread_mutex_t    mutex_mgr;         /* a non-recursive mutex */
++    davs2_thread_cond_t     task_done;         /* protected by mutex_mgr */
+     davs2_thread_mutex_t    mutex_aec;         /* a non-recursive mutex for AEC */
 diff -ruN a/source/common/cpu.cc b/source/common/cpu.cc
 --- a/source/common/cpu.cc	2026-12-29 01:37:24
 +++ b/source/common/cpu.cc	2026-12-29 01:37:24
@@ -142,70 +147,141 @@ diff -ruN a/source/common/davs2.cc b/source/common/davs2.cc
  
          if (es_unit) {
              xl_append(&mgr->packets_idle, es_unit);
-@@ -244,7 +263,7 @@
- /* ---------------------------------------------------------------------------
+@@ -245,9 +264,14 @@
   */
  static
 -davs2_outpic_t *output_list_get_one_output_picture(davs2_mgr_t *mgr)
 +davs2_outpic_t *output_list_get_one_output_picture(davs2_mgr_t *mgr, int wait)
  {
      davs2_outpic_t *pic   = NULL;
- 
-@@ -268,6 +287,11 @@
-              * 如何保证输出顺序的有效性？需要在输出队列由多少帧时进行输出。
+
+     davs2_thread_mutex_lock(&mgr->mutex_mgr);
++
++    // A worker publishes its picture before it marks the task complete.
++    while (wait && !mgr->outpics.pics && mgr->num_active_decoders) {
++        davs2_thread_cond_wait(&mgr->task_done, &mgr->mutex_mgr);
++    }
+
+     while (mgr->outpics.pics) {
+@@ -269,26 +293,14 @@
               */
              if (frame->i_poc > mgr->outpics.output) {
+-                /* the end of the stream occurs */
+-                if (mgr->b_flushing &&
+-                    mgr->num_frames_in == mgr->num_frames_out + mgr->outpics.num_output_pic) {
+-                    mgr->outpics.output++;
 +                if (!wait) {
-+                    davs2_thread_mutex_unlock(&mgr->mutex_mgr);
-+                    return NULL;
++                    break;
 +                }
-+
-                 /* the end of the stream occurs */
-                 if (mgr->b_flushing &&
-                     mgr->num_frames_in == mgr->num_frames_out + mgr->outpics.num_output_pic) {
-@@ -313,9 +337,9 @@
++                // A late worker may still produce the missing picture.
++                if (mgr->num_active_decoders) {
++                    davs2_thread_cond_wait(&mgr->task_done, &mgr->mutex_mgr);
+                     continue;
+                 }
+-
+-                /* a future frame */
+-                int num_delayed_frames = 1;
+-
+-                pic = mgr->outpics.pics;
+-                while (pic->next != NULL) {
+-                    num_delayed_frames++;
+-                    pic = pic->next;
+-                }
+-
+-                if (num_delayed_frames < 8) {
+-                    /* keep waiting */
+-                    davs2_thread_mutex_unlock(&mgr->mutex_mgr);
+-                    davs2_sleep_ms(1);
+-                    davs2_thread_mutex_lock(&mgr->mutex_mgr);
+-                    continue;
++                if (!mgr->b_flushing && mgr->outpics.num_output_pic < 8) {
++                    break;
+                 }
+             }
+@@ -313,23 +325,11 @@
  {
      davs2_outpic_t *pic   = NULL;
-     int b_wait_new_frame = mgr->num_frames_in + mgr->num_decoders - mgr->num_frames_out > 8 + mgr->num_aec_thread;
-+    int wait_for_output = is_flush || b_wait_new_frame;
- 
+-    int b_wait_new_frame = mgr->num_frames_in + mgr->num_decoders - mgr->num_frames_out > 8 + mgr->num_aec_thread;
+-
 -    while (mgr->num_frames_in > mgr->num_frames_out && /* no more output */
 -           (b_wait_new_frame || is_flush)) {
-+    while (mgr->num_frames_in > mgr->num_frames_out) { /* no more output */
-         if (mgr->new_sps) {
-             memcpy(headerset, &mgr->seq_info.head, sizeof(davs2_seq_info_t));
-             mgr->new_sps = FALSE; /* set flag */
-@@ -324,13 +348,15 @@
-         }
- 
-         /* check for the next frame */
+-        if (mgr->new_sps) {
+-            memcpy(headerset, &mgr->seq_info.head, sizeof(davs2_seq_info_t));
+-            mgr->new_sps = FALSE; /* set flag */
+-            out_frame->magic = NULL;
+-            return DAVS2_GOT_HEADER;
+-        }
+-
+-        /* check for the next frame */
 -        pic = output_list_get_one_output_picture(mgr);
-+        pic = output_list_get_one_output_picture(mgr, wait_for_output);
- 
+-
 -        if (pic == NULL) {
 -            davs2_sleep_ms(1);
 -        } else {
-+        if (pic != NULL) {
-             break;
-         }
-+        if (!wait_for_output) {
-+            return DAVS2_DEFAULT;
-+        }
-+        davs2_sleep_ms(1);
+-            break;
+-        }
++    // Allow reordered pictures to queue alongside active frame workers.
++    const int depth = mgr->num_total_thread + DAVS2_MIN(4, mgr->seq_info.picture_reorder_delay);
++    const int b_wait_new_frame = mgr->num_frames_in - mgr->num_frames_out >= DAVS2_MAX(8, depth);
++    const int wait_for_output = is_flush || b_wait_new_frame;
++
++    if (mgr->num_frames_in > mgr->num_frames_out && !mgr->new_sps) {
++        pic = output_list_get_one_output_picture(mgr, wait_for_output);
      }
- 
-     if (pic == NULL) {
-@@ -345,8 +371,8 @@
- 
+
+@@ -346,6 +346,6 @@
      mgr->num_frames_out++;
- 
+
 -    /* copy out */
 -    davs2_write_a_frame(pic->pic, pic->frame);
 +    /* copy out (zero-copy for matching bit depth) */
 +    davs2_write_a_frame(pic, pic->frame);
- 
+
      /* release reference when it would no more be needed */
-     if (pic->pic->dec_frame == NULL) {
+@@ -398,16 +398,18 @@
+     int i;
+
+-    for (; mgr->b_exit == 0;) {
++    davs2_thread_mutex_lock(&mgr->mutex_mgr);
++    while (!mgr->b_exit) {
+         for (i = 0; i < mgr->num_decoders; i++) {
+             davs2_t *h = &mgr->decoders[i];
+-            davs2_thread_mutex_lock(&mgr->mutex_mgr);
+             if (h->task_info.task_status == TASK_FREE) {
+                 h->task_info.task_status = TASK_BUSY;
++                mgr->num_active_decoders++;
+                 davs2_thread_mutex_unlock(&mgr->mutex_mgr);
+                 return h;
+             }
+-            davs2_thread_mutex_unlock(&mgr->mutex_mgr);
+-        }
+-    }
++        }
++        davs2_thread_cond_wait(&mgr->task_done, &mgr->mutex_mgr);
++    }
++    davs2_thread_mutex_unlock(&mgr->mutex_mgr);
+
+     return NULL;
+@@ -428,4 +430,6 @@
+     davs2_thread_mutex_lock(&mgr->mutex_mgr);
+     h->task_info.task_status = TASK_FREE;
++    mgr->num_active_decoders--;
++    davs2_thread_cond_signal(&mgr->task_done);
+     davs2_thread_mutex_unlock(&mgr->mutex_mgr);
+ }
+@@ -534,4 +538,6 @@
+     mem_ptr      += AVS2_THREAD_MAX * sizeof(davs2_t);
+     ALIGN_POINTER(mem_ptr);
++    mgr->num_active_decoders = 0;
++    davs2_thread_cond_init(&mgr->task_done, NULL);
+     davs2_thread_mutex_init(&mgr->mutex_mgr, NULL);
+     davs2_thread_mutex_init(&mgr->mutex_aec, NULL);
+@@ -808,4 +814,5 @@
+
+     /* destroy the mutex */
++    davs2_thread_cond_destroy(&mgr->task_done);
+     davs2_thread_mutex_destroy(&mgr->mutex_mgr);
+     davs2_thread_mutex_destroy(&mgr->mutex_aec);
 diff -ruN a/source/common/decoder.cc b/source/common/decoder.cc
 --- a/source/common/decoder.cc	2026-12-29 01:37:24
 +++ b/source/common/decoder.cc	2026-12-29 01:37:24

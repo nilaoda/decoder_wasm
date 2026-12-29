@@ -86,9 +86,10 @@ test('AVS2 WASM (SIMD + pthreads) decodes AVS2 frames consistently', { skip: !fs
 })
 
 test('AVS2 single-thread WASM matches the pthread decoder output', { skip: !fs.existsSync(ES_PATH) && 'set AVS2_ES or run npm run fixtures' }, async () => {
-  const frames = splitAvs2Frames(fs.readFileSync(ES_PATH)).slice(0, 6)
+  // Exercise both normal output and EOF draining beyond the reorder window.
+  const frames = splitAvs2Frames(fs.readFileSync(ES_PATH)).slice(0, 20)
   assert.ok(frames.length > 0)
-  const multi = await createAvs2Decoder({ threads: 1, copyFrames: true })
+  const multi = await createAvs2Decoder({ threads: 8, copyFrames: true })
   const single = await createAvs2SingleDecoder({ threads: 4, copyFrames: true })
   assert.ok(single instanceof Avs2SingleDecoder)
   assert.equal(single.threads, 1)
@@ -97,7 +98,9 @@ test('AVS2 single-thread WASM matches the pthread decoder output', { skip: !fs.e
     const hashes = []
     const collect = (frame) => {
       if (!frame) return
-      hashes.push(crypto.createHash('md5').update(frame.planes[0].data).update(frame.planes[1].data).update(frame.planes[2].data).digest('hex'))
+      const hash = crypto.createHash('md5')
+      for (const plane of frame.planes) hash.update(plane.data)
+      hashes.push([frame.pts, hash.digest('hex')])
       decoder.release()
     }
     for (let i = 0; i < frames.length; i++) {
