@@ -3,8 +3,8 @@
 // clock is aligned to the <video> clock using decoded PES timestamps and the
 // first video DTS/PTS as the shared media timeline origin.
 
-import { DecoderWorkerClient } from './decoder-client.js'
-import { TsStreamParser, readLastPesTiming } from './ts-utils.js'
+import { DecoderWorkerClient } from '../player/decoder-client.js'
+import { TsStreamParser, readLastPesTiming } from '../player/ts-utils.js'
 
 const TICKS_PER_SECOND = 90000
 const READ_CHUNK_SIZE = 1024 * 1024
@@ -19,7 +19,8 @@ function sleep(ms) {
 }
 
 export class HybridAudioPlayer {
-  constructor({ video, onError, onAudioInfo } = {}) {
+  constructor({ video, onError, onAudioInfo, onLoading } = {}) {
+    this.onLoading = onLoading
     this.video = video
     this.onError = onError
     this.onAudioInfo = onAudioInfo
@@ -74,7 +75,7 @@ export class HybridAudioPlayer {
     try {
       await resumePromise
       if (!this.#isCurrent(state)) return
-      const worker = new DecoderWorkerClient('ac3', {})
+      const worker = new DecoderWorkerClient('ac3', { onLoading: this.onLoading })
       state.worker = worker
       await worker.ready
       if (!this.#isCurrent(state)) return

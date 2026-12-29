@@ -1,0 +1,101 @@
+# Decoder WASM 浏览器 SDK
+
+将精简包解压到应用的 `public/` 下，保留 `decoder-wasm/index.js`、`player/`、`src/` 和 `dist/` 的相对位置。仓库开发环境可直接从 `./player/index.js` 导入。宿主提供播放器控件、鉴权、重连策略和 MSE 引擎，SDK 按需加载编解码器。
+
+## 直播和录像
+
+```js
+import { createPlayer } from '/decoder-wasm/index.js'
+
+const player = await createPlayer({
+  canvas: document.querySelector('canvas'),
+  threads: 'auto',
+  deinterlace: 'auto',
+  onMediaInfo: console.log,
+  onStats: console.log,
+  onWarning: console.warn,
+  onError: console.error,
+})
+
+async function start(url, live) {
+  const { tracks } = await player.open(url, { live })
+  console.table(tracks)
+  await player.play()
+}
+```
+
+在用户点击时调用 `start(url, true)` 播放连续 HTTP MPEG-TS，或调用 `start(url, false)` 播放录像。输入还可以是本地 File、Blob、ReadableStream 或带有 `size` 和异步 `readRange(start, end, signal)` 方法的对象。字节范围包含起点，不含终点。传入 URL 时可通过 `headers` 添加请求头。跨域录像服务需要支持 HTTP 206 和 CORS，并向脚本公开 `Content-Range`。普通 HTTP 直播可以没有 Content-Length。
+
+- `player.pause()` 暂停，`await player.play()` 继续。音量范围为 0 到 1，静音使用 `setMuted(true)`。
+- 录像支持 `await player.seek(seconds)` 和 `await player.seekBytes(offset)`。时间定位根据时长估算字节位置并扫描关键帧，变码率录像可能存在偏差。字节跳转从关键帧开始。跳转时保留上一帧，暂停时可预览。
+- 再次调用 `open()` 切换源。调用 `stop()` 关闭当前数据源和 Worker，调用 `destroy()` 额外释放渲染器。组件卸载时调用 `destroy()`，也可以传入 `signal` 取消。顺序流耗尽或关闭后，重新连接需要传入新流。
+- 直播参数 `liveConfig` 中的 `targetLatency` 为初始预缓冲秒数，默认 0.35；`maxBufferDuration` 默认为 5 秒，`maxBufferBytes` 默认为 32 MiB，约束待解码的压缩帧队列。解码器堆、图像纹理和浏览器网络缓冲另计。过载或时间戳跳变时重置时间轴并等待关键帧。默认暂停期间继续读取，恢复时追赶直播。设置 `catchUpOnResume: false` 可暂停读取，上游连接是否保持取决于服务器。
+- 支持 188 字节明文 TS。WASM 视频支持 H.264、MPEG-2、AVS+、AVS2。音频支持 AC-3、E-AC-3、AAC（含 HE-AAC、HE-AAC v2，支持 ADTS 或 LOAS/LATM）、MPEG Audio（Layer I、II、III）。不支持的音轨会触发 `onWarning`，仍可播放受支持的视频。HEVC 可通过下方的转码接口交由宿主 MSE 播放。
+
+## 单连接探测与选轨
+
+```js
+import { openTsSource, createWasmPlayer } from '/decoder-wasm/index.js'
+
+async function openChannel(url, canvas, signal) {
+  const source = await openTsSource(url, { live: true, signal })
+  const { video, audio } = await source.probe()
+  const track = video[0]
+  const sound = audio.find(t => t.programNumber === track.programNumber)
+  return createWasmPlayer({
+    canvas, source, signal,
+    videoPid: track.pid,
+    audioPid: sound?.pid ?? null,
+  })
+}
+```
+
+`createPlayer` 和 `createWasmPlayer` 使用同一个 WASM 播放引擎。取得实例后调用 `await player.play()`。顺序流探测会保留已读数据，后续通过同一个 source 播放。默认最多探测 16 MiB，支持 `maxProbeBytes`。也可以自行调用 `createTsProbe().push(chunk)`，用该实例的 `getTracks()` 读取 PAT/PMT 轨道。分辨率、位深、场标记等由播放器在解码后通过 `onMediaInfo` 补充。
+
+已有网络读取循环时，创建播放器只传 `canvas`、`videoTrack`、`audioTrack`、`live` 等配置，逐块 `await player.push(chunk)`。流结束时 `await player.flush()` 标记输入结束，剩余画面播放完成后收到 `ended`。断流后可调用 `await player.reset()` 再输入新的 TS 数据。输入块大小可变，下一次写入前需等待上次写入完成。
+
+## 独立音频转码
+
+```js
+import { openTsSource, createAudioRemuxer } from '/decoder-wasm/index.js'
+
+async function remux(url, write, signal) {
+  const source = await openTsSource(url, { live: true, signal })
+  let mux
+  try {
+    const { video, audio } = await source.probe()
+    const videoTrack = video[0]
+    const audioTrack = audio.find(t => t.programNumber === videoTrack.programNumber
+      && ['ac3', 'eac3'].includes(t.codec))
+    mux = await createAudioRemuxer({
+      videoTrack, audioTrack, signal, bitrate: 192000, onData: write,
+    })
+    for await (const chunk of source.chunks()) await mux.push(chunk)
+    await mux.flush()
+  } finally {
+    mux?.destroy()
+    source.close()
+  }
+}
+```
+
+`write` 接收重封装后的 TS 字节，可返回 Promise 施加背压。输出包含选定的视频包、立体声 AAC-LC 音频和周期性 PAT/PMT。视频沿用原始时间戳。发生音频丢包或时间戳跳变时会重新对齐编码器。宿主可把输出交给自己的 mpegts.js Loader，输出偏移应按输出字节累计，录像定位使用输入文件偏移。
+
+## Vite 与 React
+
+将 SDK 静态目录放在同源路径。使用 Vite 的应用可通过以下方式从部署子目录加载。类型路径按应用目录结构调整。
+
+```ts
+type SDK = typeof import('../public/decoder-wasm/index.js')
+const base = new URL(import.meta.env.BASE_URL, document.baseURI)
+const url = new URL('decoder-wasm/index.js', base)
+const sdk: SDK = await import(/* @vite-ignore */ url.href)
+```
+
+React 组件可在 effect 中创建 AbortController，在 cleanup 中调用 `abort()`。将 signal 传给播放器，并在用户手势中启动播放。每个实例使用独立的 canvas。自定义部署可配置 `workerUrl` 指向同源的 `player/decoder-worker.js`，并用 `wasmBaseUrl` 指向有尾部斜杠的绝对模块目录 URL。
+
+AVS2 多线程需要安全上下文、跨源隔离与 SharedArrayBuffer。缺少条件或多线程初始化失败时会回退到单线程，实际模式见 `onStateChange` 的 `playing` 事件。单线程默认在高负载 4K50 流上过滤非参考帧，可传 `skipNonReferenceFrames: false` 强制完整解码。宿主自行设置 COOP/COEP。SDK 不注册 Service Worker。
+
+## 发布
+
+在源码仓库执行 `npm run package:sdk` 生成精简包，默认输出到用户缓存目录下的 `decoder-wasm/`，可通过 `DECODER_WASM_WORK` 指定目录。分发时同时提供同版本完整源码包。项目许可为 GPL-3.0-only，第三方许可和专利说明见 `THIRD_PARTY_NOTICES.md`。

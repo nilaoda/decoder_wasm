@@ -2,11 +2,11 @@
 // demultiplexing happen on the main thread; timing is measured inside the
 // decoder Worker around the WASM decode calls only (module load/excluded).
 
-import { DecoderWorkerClient } from './decoder-client.js'
+import { DecoderWorkerClient } from '../player/decoder-client.js'
 import {
   TsStreamParser,
   estimateFrameDurationTicks,
-} from './ts-utils.js'
+} from '../player/ts-utils.js'
 
 const READ_CHUNK_SIZE = 1024 * 1024
 const PROGRESS_BYTE_STEP = 8 * 1024 * 1024
@@ -68,6 +68,7 @@ async function extractFrames({
 }
 
 export async function runVideoBenchmark({
+  onLoading,
   file,
   videoTrack,
   codec,
@@ -104,6 +105,7 @@ export async function runVideoBenchmark({
     singleThread === undefined ? autoSingleThread : Boolean(singleThread)
   )
   const client = new DecoderWorkerClient(clientKind, {
+    onLoading,
     threads,
     singleThread: effectiveSingle,
     skipNonReferenceFrames: codec === 'avs2' ? skipNonReferenceFrames : false,
@@ -137,6 +139,7 @@ export async function runVideoBenchmark({
 }
 
 export async function runAudioBenchmark({
+  onLoading,
   file,
   audioTrack,
   maxFrames,
@@ -154,10 +157,10 @@ export async function runAudioBenchmark({
     onProgress,
   })
   if (frames.length === 0) {
-    throw new Error('未从该音频轨提取到 AC-3/E-AC-3 帧')
+    throw new Error('未从该音频轨提取到可解码的音频帧')
   }
 
-  const client = new DecoderWorkerClient('ac3', {})
+  const client = new DecoderWorkerClient(audioTrack.codec, { onLoading })
   let response
   try {
     await client.ready

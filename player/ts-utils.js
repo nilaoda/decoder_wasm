@@ -2,6 +2,7 @@
 // Reuses the core demuxer's PAT/PMT section assembler, PES timestamp parser,
 // AC-3/E-AC-3 frame header parser and descriptor detection.
 
+import { audioCodecs } from '../src/audio-frames.js'
 import {
   AudioFrameSplitter,
   SectionAssembler,
@@ -99,8 +100,10 @@ function peekChunks(chunks, totalLength, count) {
   return result
 }
 
-class TsPacketReader {
-  constructor(onPacket) {
+export class TsPacketReader {
+  constructor(onPacket, onRawPacket) {
+    this.onRawPacket = onRawPacket
+    this.received = 0
     this.onPacket = onPacket
     this.buffer = EMPTY_BYTES
     this.aligned = false
@@ -121,6 +124,8 @@ class TsPacketReader {
       data.set(bytes, this.buffer.length)
     }
 
+    this.received += bytes.length
+    const start = this.received - data.length
     let offset = 0
     if (!this.aligned) {
       offset = this.#findSync(data, 0)
@@ -145,7 +150,7 @@ class TsPacketReader {
         this.aligned = true
         continue
       }
-      this.#processPacket(data.subarray(offset, offset + TS_PACKET_SIZE))
+      this.#processPacket(data.subarray(offset, offset + TS_PACKET_SIZE), start + offset)
       offset += TS_PACKET_SIZE
     }
 
@@ -174,13 +179,14 @@ class TsPacketReader {
     return -1
   }
 
-  #processPacket(packet) {
+  #processPacket(packet, offset) {
     if (packet[0] !== 0x47 || (packet[1] & 0x80) !== 0) {
       return
     }
     const payloadUnitStart = (packet[1] & 0x40) !== 0
     const pid = ((packet[1] & 0x1f) << 8) | packet[2]
     const adaptationFieldControl = (packet[3] >> 4) & 0x03
+    this.onRawPacket?.(packet, pid)
     if (adaptationFieldControl === 0 || adaptationFieldControl === 2) {
       return
     }
@@ -193,9 +199,12 @@ class TsPacketReader {
       }
     }
     this.onPacket({
+      offset,
       pid,
       payloadUnitStart,
       payload: packet.subarray(payloadStart),
+      counter: packet[3] & 15,
+      discontinuity: adaptationFieldControl === 3 && packet[4] > 0 && Boolean(packet[5] & 0x80),
     })
   }
 }
@@ -204,12 +213,17 @@ export class TsProbe {
   constructor() {
     this.tracks = new Map()
     this.pmtPids = new Set()
+    this.seenPmts = new Set()
     this.sections = new Map()
     this.reader = new TsPacketReader((packet) => this.#processPacket(packet))
   }
 
   push(chunk) {
     this.reader.push(chunk)
+  }
+
+  get complete() {
+    return this.pmtPids.size > 0 && [...this.pmtPids].every(pid => this.seenPmts.has(pid))
   }
 
   getTracks() {
@@ -234,7 +248,7 @@ export class TsProbe {
         if (pid === 0) {
           this.#parsePat(section)
         } else {
-          this.#parsePmt(section)
+          this.#parsePmt(section, pid)
         }
       })
       this.sections.set(pid, assembler)
@@ -256,13 +270,15 @@ export class TsProbe {
     }
   }
 
-  #parsePmt(section) {
+  #parsePmt(section, pmtPid) {
     if (section.length < 16 || section[0] !== 0x02) {
       return
     }
     const sectionLength = ((section[1] & 0x0f) << 8) | section[2]
     const sectionEnd = Math.min(section.length, 3 + sectionLength - 4)
     const programNumber = (section[3] << 8) | section[4]
+    this.seenPmts.add(pmtPid)
+    const pcrPid = ((section[8] & 0x1f) << 8) | section[9]
     const programInfoLength = ((section[10] & 0x0f) << 8) | section[11]
     let offset = 12 + programInfoLength
 
@@ -295,6 +311,7 @@ export class TsProbe {
           pid,
           programNumber,
           streamType,
+          pcrPid,
           kind,
           codec,
         })
@@ -370,7 +387,7 @@ function createPesTimingParser(pid, onTiming) {
   }
 }
 
-export async function readFirstPesTiming(file, pid, { maxBytes = 4 * 1024 * 1024 } = {}) {
+export async function readFirstPesTiming(file, pid, { maxBytes = 4 * 1024 * 1024, signal } = {}) {
   let result = null
   const reader = new TsPacketReader(createPesTimingParser(pid, (timing) => {
     if (!result) result = timing
@@ -379,14 +396,14 @@ export async function readFirstPesTiming(file, pid, { maxBytes = 4 * 1024 * 1024
   let position = 0
   while (!result && position < file.size && position < maxBytes) {
     const end = Math.min(file.size, position + 512 * 1024, maxBytes)
-    const buffer = await file.slice(position, end).arrayBuffer()
+    const buffer = await file.slice(position, end).arrayBuffer(signal)
     reader.push(new Uint8Array(buffer))
     position = end
   }
   return result
 }
 
-export async function readLastPesTiming(file, pid, { maxBytes = 4 * 1024 * 1024 } = {}) {
+export async function readLastPesTiming(file, pid, { maxBytes = 4 * 1024 * 1024, signal } = {}) {
   let result = null
   const reader = new TsPacketReader(createPesTimingParser(pid, (timing) => {
     result = timing
@@ -395,7 +412,7 @@ export async function readLastPesTiming(file, pid, { maxBytes = 4 * 1024 * 1024 
   let position = Math.max(0, file.size - maxBytes)
   while (position < file.size) {
     const end = Math.min(file.size, position + 512 * 1024)
-    const buffer = await file.slice(position, end).arrayBuffer()
+    const buffer = await file.slice(position, end).arrayBuffer(signal)
     reader.push(new Uint8Array(buffer))
     position = end
   }
@@ -425,6 +442,10 @@ class PesAssembler {
     }
 
     const state = this.active
+    if (state.totalLength + payload.length > 16 * 1024 * 1024) {
+      this.active = null
+      return
+    }
     state.chunks.push(payload.slice())
     state.totalLength += payload.length
 
@@ -489,6 +510,7 @@ class EsBuffer {
       return
     }
     const offset = this.data.length
+    if (offset + chunk.length > 32 * 1024 * 1024) throw new Error('Video access unit exceeds 32 MiB')
     const next = new Uint8Array(offset + chunk.length)
     next.set(this.data, 0)
     next.set(chunk, offset)
@@ -913,7 +935,14 @@ export class TsStreamParser {
     audioCodec = null,
     onVideo = () => {},
     onAudio = () => {},
+    onPacket,
+    onDiscontinuity,
+    initialPts = null,
   } = {}) {
+    this.lastPts = initialPts
+    this.onDiscontinuity = onDiscontinuity
+    this.counters = new Map()
+    this.videoPid = videoPid
     this.pesAssemblers = new Map()
     this.videoSplitter = null
     this.audioSplitter = null
@@ -922,7 +951,7 @@ export class TsStreamParser {
       let videoSplitter
       if (videoCodec === 'avs2') {
         videoSplitter = new Avs2FrameSplitter(onVideo)
-      } else if (videoCodec === 'mpeg2') {
+      } else if (videoCodec === 'mpeg2' || videoCodec === 'mpeg2video') {
         videoSplitter = new Mpeg2FrameSplitter(onVideo)
       } else if (videoCodec === 'h264') {
         videoSplitter = new H264FrameSplitter(onVideo)
@@ -932,23 +961,30 @@ export class TsStreamParser {
       this.videoSplitter = videoSplitter
       this.pesAssemblers.set(
         videoPid,
-        new PesAssembler((payload, pts) => videoSplitter.push(payload, pts)),
+        new PesAssembler((payload, pts) => this.videoSplitter.push(payload, this.#unwrap(pts))),
       )
     }
 
     if (audioPid !== null && audioPid !== undefined) {
-      if (audioCodec !== 'ac3' && audioCodec !== 'eac3') {
+      if (!audioCodecs.includes(audioCodec)) {
         throw new Error(`Unsupported audio codec for TS extraction: ${audioCodec}`)
       }
       const audioSplitter = new AudioFrameSplitter(audioCodec, onAudio)
       this.audioSplitter = audioSplitter
       this.pesAssemblers.set(
         audioPid,
-        new PesAssembler((payload, pts) => audioSplitter.push(payload, pts)),
+        new PesAssembler((payload, pts) => this.audioSplitter.push(payload, this.#unwrap(pts))),
       )
     }
 
-    this.reader = new TsPacketReader((packet) => this.#processPacket(packet))
+    this.reader = new TsPacketReader(packet => this.#processPacket(packet), onPacket)
+  }
+
+  #unwrap(pts) {
+    if (pts === null) return null
+    if (this.lastPts !== null) pts += Math.round((this.lastPts - pts) / 2 ** 33) * 2 ** 33
+    this.lastPts = pts
+    return pts
   }
 
   push(chunk) {
@@ -963,11 +999,24 @@ export class TsStreamParser {
     this.audioSplitter?.flush()
   }
 
-  #processPacket({ pid, payloadUnitStart, payload }) {
+  #processPacket({ pid, payloadUnitStart, payload, counter, discontinuity }) {
     const assembler = this.pesAssemblers.get(pid)
-    if (assembler) {
-      assembler.push(payload, payloadUnitStart)
+    if (!assembler) return
+    if (this.onDiscontinuity) {
+      const previous = this.counters.get(pid)
+      this.counters.set(pid, counter)
+      if (!discontinuity && counter === previous) return
+      if (discontinuity || (previous !== undefined && counter !== ((previous + 1) & 15))) {
+        assembler.active = null
+        if (pid === this.videoPid) {
+          this.videoSplitter = new this.videoSplitter.constructor(this.videoSplitter.onFrame)
+        } else {
+          this.audioSplitter = new AudioFrameSplitter(this.audioSplitter.codec, this.audioSplitter.onFrame)
+        }
+        this.onDiscontinuity(pid)
+      }
     }
+    assembler.push(payload, payloadUnitStart)
   }
 }
 

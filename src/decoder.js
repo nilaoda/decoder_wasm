@@ -1,3 +1,5 @@
+import { audioCodecs } from './audio-frames.js'
+
 // Uniform API for complete elementary-stream access units. Returned frames
 // own their storage, including audio PCM and all three AVS2 planes.
 export class DecoderError extends Error {
@@ -29,6 +31,9 @@ async function loadModule(codec, moduleOptions, singleThread) {
       }
       return (await import('./avs2-decoder.js')).loadAvs2Decoder(moduleOptions)
     default:
+      if (audioCodecs.includes(codec)) {
+        return (await import('./audio-decoder.js')).loadAudioDecoder(codec, moduleOptions)
+      }
       throw new RangeError(`Unsupported codec: ${codec}`)
   }
 }
@@ -55,7 +60,7 @@ function wrapDecoder(codec, decoder) {
         if (flushing) return []
         throw new Error('Decoder has already been flushed')
       }
-      if (codec === 'ac3' || codec === 'eac3') {
+      if (audioCodecs.includes(codec)) {
         const frame = flushing ? decoder.flush() : decoder.decode(data, pts)
         return frame ? [{ ...frame, pts, pcm: frame.pcm.slice() }] : []
       }

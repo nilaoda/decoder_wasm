@@ -1,4 +1,4 @@
-import { CODEC_LABELS } from './ts-utils.js'
+import { CODEC_LABELS } from '../player/ts-utils.js'
 
 export const dom = {}
 

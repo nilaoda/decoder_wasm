@@ -1,0 +1,233 @@
+export type AudioCodec = 'ac3' | 'eac3' | 'aac' | 'aac-latm' | 'mpeg-audio' | 'mp1' | 'mp2' | 'mp3'
+export type VideoCodec = 'mpeg2' | 'mpeg2video' | 'h264' | 'avs+' | 'avsplus' | 'avs2'
+export type Deinterlace = 'auto' | 'off' | 'force'
+export type Bytes = Uint8Array | ArrayBuffer
+export const audioCodecs: readonly AudioCodec[]
+
+export interface Track {
+  pid: number
+  codec: string
+  programNumber?: number
+  streamType?: number
+  pcrPid?: number
+  kind?: 'video' | 'audio' | 'data'
+}
+
+export interface ProbeResult {
+  tracks: Track[]
+  video: Track[]
+  audio: Track[]
+  bytesRead: number
+}
+
+export class TsProbe {
+  readonly complete: boolean
+  push(chunk: Bytes): void
+  getTracks(): Track[]
+}
+export function createTsProbe(): TsProbe
+
+export interface AccessUnit {
+  data: Uint8Array
+  pts: number | null
+}
+export class TsStreamParser {
+  constructor(options: {
+    videoPid?: number
+    videoCodec?: VideoCodec
+    audioPid?: number
+    audioCodec?: AudioCodec
+    initialPts?: number
+    onVideo?(frame: AccessUnit): void
+    onAudio?(frame: AccessUnit): void
+    onPacket?(packet: Uint8Array, pid: number): void
+    onDiscontinuity?(pid: number): void
+  })
+  push(chunk: Bytes): void
+  flush(): void
+}
+
+export interface RangeReader {
+  size: number
+  /** Byte offsets, end exclusive. */
+  readRange(start: number, end: number, signal?: AbortSignal): Promise<Bytes>
+}
+export interface Seekable {
+  readonly size: number
+  slice(start?: number, end?: number): Seekable
+  arrayBuffer(signal?: AbortSignal): Promise<ArrayBuffer>
+}
+export type TsInput = string | URL | Blob | RangeReader | ReadableStream<Uint8Array>
+export interface SourceOptions {
+  live?: boolean
+  headers?: HeadersInit
+  signal?: AbortSignal
+  maxProbeBytes?: number
+}
+export interface TsSource {
+  readonly live: boolean
+  readonly file: Seekable | null
+  readonly signal: AbortSignal
+  probe(): Promise<ProbeResult>
+  chunks(options?: { offset?: number; signal?: AbortSignal }): AsyncGenerator<Uint8Array>
+  close(reason?: unknown): void
+}
+export function openTsSource(input: TsInput, options?: SourceOptions): Promise<TsSource>
+export function readFirstPesTiming(file: Seekable, pid: number, options?: { maxBytes?: number; signal?: AbortSignal }):
+  Promise<{ pts: number; dts: number | null } | null>
+export function readTsDuration(file: Seekable, videoPid?: number | null, options?: { signal?: AbortSignal }):
+  Promise<{ duration: number | null; source: 'pcr' | 'pts' | null }>
+export function findSeekKeyframe(file: Seekable, video: Track, byte: number, options?: { signal?: AbortSignal }):
+  Promise<{ offset: number; pts: number | null; keyOffset: number; keyPts: number | null } | null>
+export function resolveSeek(file: Seekable, video: Track | null, time: number, duration: number, firstPts: number | null, options?: { signal?: AbortSignal; offset?: number }):
+  Promise<{ playbackFile: Seekable; targetPts: number | null; keyframeTime: number }>
+
+export interface ModuleOptions {
+  wasmBaseUrl?: string | URL
+  [key: string]: unknown
+}
+export interface DecoderOptions {
+  threads?: number
+  singleThread?: boolean
+  skipNonReferenceFrames?: 'auto' | boolean
+  moduleOptions?: ModuleOptions
+}
+export interface AudioFrame {
+  pcm: Float32Array
+  sampleRate: number
+  samples: number
+  channels: number
+  pts: number | null
+}
+export interface Plane {
+  data: Uint8Array
+  width: number
+  height: number
+  stride: number
+}
+export interface VideoFrame {
+  width: number
+  height: number
+  pts: number
+  bitDepth?: number
+  interlaced?: boolean
+  topFieldFirst?: boolean
+  repeatPict?: number
+  data?: Uint8Array
+  planes?: Plane[]
+  colorSpace?: Record<string, number | boolean>
+}
+export type Codec = AudioCodec | VideoCodec
+export interface Decoder<C extends Codec> {
+  decode(data: Bytes, pts?: number): Array<C extends AudioCodec ? AudioFrame : VideoFrame>
+  flush(): Array<C extends AudioCodec ? AudioFrame : VideoFrame>
+  close(): void
+}
+export class DecoderError extends Error {
+  codec: string
+  operation: string
+  code: string | number
+  cause: unknown
+}
+export function loadDecoder<C extends Codec>(codec: C, options?: DecoderOptions): Promise<{
+  module: { HEAPU8: Uint8Array }
+  singleThread: boolean
+  createDecoder(): Decoder<C>
+}>
+export function createDecoder<C extends Codec>(codec: C, options?: DecoderOptions): Promise<Decoder<C>>
+
+export interface AudioRemuxerOptions {
+  videoTrack: Track
+  audioTrack: Track
+  bitrate?: number
+  signal?: AbortSignal
+  wasmBaseUrl?: string | URL
+  onData(data: Uint8Array): void | Promise<void>
+  onError?(error: Error): void
+  onDiscontinuity?(pid: number): void
+}
+export interface AudioRemuxer {
+  push(data: Bytes): Promise<void>
+  flush(): Promise<void>
+  reset(): void
+  destroy(): void
+}
+export function createAudioRemuxer(options: AudioRemuxerOptions): Promise<AudioRemuxer>
+export function isAacTranscodeSupported(): Promise<boolean>
+export function createRemuxAudioLoader(mpegts: object, file: Seekable, video: Track, audio: Track): new (...args: unknown[]) => object
+
+export interface LiveConfig {
+  targetLatency?: number
+  maxBufferDuration?: number
+  maxBufferBytes?: number
+  catchUpOnResume?: boolean
+}
+export interface MediaInfo {
+  videoCodec?: string | null
+  audioCodec?: string | null
+  width?: number
+  height?: number
+  bitDepth?: number
+  sourceFps?: number | null
+  interlaced?: boolean
+  audioSampleRate?: number
+  audioChannels?: number
+  threads?: number
+  singleThread?: boolean
+}
+export interface PlayerStats extends MediaInfo {
+  audioOnly: boolean
+  renderedFrames: number
+  decodedFrames: number
+  droppedFrames: number
+  renderedFps: number
+  decodeFps: number | null
+  audioFrames: number
+  heapBytes: number
+  displayQueue: number
+  bufferedBytes?: number
+  liveLatency?: number
+  elapsed: number
+}
+export interface PlayOptions extends SourceOptions {
+  videoTrack?: Track
+  audioTrack?: Track
+  videoPid?: number | null
+  audioPid?: number | null
+  threads?: number | 'auto'
+  singleThread?: boolean
+  skipNonReferenceFrames?: 'auto' | boolean
+  liveConfig?: LiveConfig
+  audioOffsetMs?: number
+}
+export interface PlayerOptions extends PlayOptions {
+  canvas?: HTMLCanvasElement
+  source?: TsInput | TsSource
+  workerUrl?: string | URL
+  wasmBaseUrl?: string | URL
+  deinterlace?: Deinterlace
+  onStateChange?(state: MediaInfo & { status: 'loading' | 'playing' | 'paused' | 'ended' }): void
+  onMediaInfo?(info: MediaInfo): void
+  onStats?(stats: PlayerStats): void
+  onWarning?(event: { code: string; error?: Error; track?: Track }): void
+  onError?(error: Error): void
+}
+export interface Player {
+  readonly currentTime: number
+  open(input: TsInput | TsSource, options?: PlayOptions): Promise<ProbeResult>
+  play(): Promise<void>
+  pause(): boolean
+  stop(): void
+  destroy(): void
+  reset(): Promise<void>
+  push(chunk: Bytes): Promise<void>
+  flush(): Promise<void>
+  seek(seconds: number): Promise<void>
+  seekBytes(offset: number): Promise<void>
+  setVolume(volume: number): void
+  setMuted(muted: boolean): void
+  setAudioOffsetMs(ms: number): void
+  setDeinterlace(mode: Deinterlace): Deinterlace
+}
+export function createWasmPlayer(options?: PlayerOptions): Promise<Player>
+export const createPlayer: typeof createWasmPlayer

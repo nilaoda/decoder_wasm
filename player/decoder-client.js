@@ -1,4 +1,4 @@
-// Main-thread RPC client for demo/decoder-worker.js.
+// Main-thread RPC client for player/decoder-worker.js.
 
 function toTransferableBuffer(data) {
   if (data instanceof ArrayBuffer) {
@@ -18,10 +18,9 @@ function toTransferableBuffer(data) {
 }
 
 export class DecoderWorkerClient {
-  static onLoading
-
-  constructor(kind, options = {}) {
-    this.worker = new Worker(new URL('./decoder-worker.js', import.meta.url), { type: 'module' })
+  constructor(kind, { workerUrl, wasmBaseUrl, onLoading, ...options } = {}) {
+    if (wasmBaseUrl) options.moduleOptions = { wasmBaseUrl: String(wasmBaseUrl) }
+    this.worker = new Worker(workerUrl ?? new URL('./decoder-worker.js', import.meta.url), { type: 'module' })
     this.nextId = 1
     this.pending = new Map()
     this.closed = false
@@ -48,7 +47,7 @@ export class DecoderWorkerClient {
     }
 
     this.ready = this.#request({ type: 'init', kind, options })
-    DecoderWorkerClient.onLoading?.(kind, this.ready)
+    onLoading?.(kind, this.ready)
   }
 
   #request(message, transfer = []) {
@@ -72,6 +71,10 @@ export class DecoderWorkerClient {
   decode(data, pts = 0) {
     const buffer = toTransferableBuffer(data)
     return this.#request({ type: 'decode', data: buffer, pts }, [buffer])
+  }
+
+  reset() {
+    return this.#request({ type: 'reset' })
   }
 
   flush() {

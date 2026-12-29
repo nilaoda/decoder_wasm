@@ -34,7 +34,8 @@ jobs:
           mkdir -p _site/demo _site/src _site/dist
           cp -R demo/. _site/demo/
           cp -R src/. _site/src/
-          for name in ac3_decoder mpeg2_decoder h264_decoder avs_plus_decoder avs2_decoder avs2_single_decoder aac_encoder; do
+          cp -R player _site/player
+          for name in aac_decoder mpeg_audio_decoder ac3_decoder mpeg2_decoder h264_decoder avs_plus_decoder avs2_decoder avs2_single_decoder aac_encoder; do
             cp "dist/$name.js" "dist/$name.wasm.gz" _site/dist/
           done
           sed "s/^const revision = .*/const revision = '$GITHUB_SHA'/" coi-sw.js > _site/coi-sw.js

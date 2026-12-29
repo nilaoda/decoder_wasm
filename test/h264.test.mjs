@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { H264FrameSplitter } from '../demo/ts-utils.js'
+import { H264FrameSplitter } from '../player/ts-utils.js'
 import { FIXTURES_DIR } from '../scripts/fixtures-dir.mjs'
 import { loadH264Decoder } from '../src/h264-decoder.js'
 

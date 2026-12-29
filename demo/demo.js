@@ -2,13 +2,12 @@ import {
   probeTsFile,
   readFirstPesTiming,
   TRACK_KIND_LABELS,
-} from './ts-utils.js'
-import { YuvRenderer } from './yuv-renderer.js'
-import { DecoderWorkerClient } from './decoder-client.js'
-import { WasmPlayer } from './wasm-player.js'
+} from '../player/ts-utils.js'
+import { WasmPlayer } from '../player/wasm-player.js'
+import { YuvRenderer } from '../player/yuv-renderer.js'
+import { audioCodecs, createRemuxAudioLoader, isAacTranscodeSupported } from '../player/index.js'
 import { HybridAudioPlayer } from './hybrid-audio-player.js'
 import { createFileBlobLoader } from './mpegts-file-loader.js'
-import { createRemuxAudioLoader, isAacTranscodeSupported } from './remux-loader.js'
 import {
   dom, cacheDom, initCapabilities, bindDropZone, formatBytes, formatPlaybackTime,
   codecLabel, setPlaybackStatus, showStagePlaceholder, setStage,
@@ -20,10 +19,11 @@ import {
   showFile, showPerformance, showTracks, showComparison, startMseMonitor, stopMseMonitor,
 } from './monitor.js'
 import { bindFullscreen } from './fullscreen.js'
-import { readTsDuration, resolveSeek } from './ts-seek.js'
+import { readTsDuration, resolveSeek } from '../player/ts-seek.js'
 import { runVideoBenchmark, runAudioBenchmark } from './benchmark.js'
 
-const WASM_AUDIO_CODECS = new Set(['ac3', 'eac3'])
+const WASM_AUDIO_CODECS = new Set(audioCodecs)
+const TRANSCODE_AUDIO_CODECS = new Set(['ac3', 'eac3'])
 const WASM_VIDEO_CODECS = new Set(['avs+', 'avs2', 'mpeg2video', 'h264'])
 const BROWSER_FRIENDLY_VIDEO_CODECS = new Set(['h264', 'hevc'])
 
@@ -170,7 +170,7 @@ function updatePlayerInfo() {
     parts.push('引擎 mpegts.js')
     if (videoTrack) parts.push(`视频 ${codecLabel(videoTrack.codec)}`)
     if (audioTrack) {
-      const transcode = videoTrack && WASM_AUDIO_CODECS.has(audioTrack.codec)
+      const transcode = videoTrack && TRANSCODE_AUDIO_CODECS.has(audioTrack.codec)
       parts.push(`音频 ${codecLabel(audioTrack.codec)}${transcode ? '（优先转为 AAC）' : ''}`)
     }
   }
@@ -195,13 +195,17 @@ function updateTrackControlsState() {
   dom.wasmCodecSelect.closest('label').hidden = !wasm && dom.benchmarkPage.hidden
   dom.audioOffsetInput.closest('label').hidden = benchmarking || (hasFile && (!audioSupported || (!wasm && !hybridAudioPlayer)))
   dom.compareRow.hidden = !avs2Selected || !canUseAvs2Threads()
-  dom.audioHint.hidden = benchmarking || (hasFile && !audioSupported)
+  const transcodable = TRANSCODE_AUDIO_CODECS.has(audioTrack?.codec)
+  dom.audioHint.hidden = benchmarking || (hasFile && (!audioSupported || (!wasm && !transcodable)))
   if (audioSupported) {
     const source = codecLabel(audioTrack.codec)
-    dom.audioRoute.textContent = !wasm && videoTrack
+    dom.audioHintTitle.textContent = `${source} 音频`
+    dom.audioRoute.textContent = !wasm && videoTrack && transcodable
       ? `${source} → AAC-LC 立体声 · 192 kbps，随视频同步播放。编码器不可用时回退到 Web Audio。`
-      : `${source} → PCM · Web Audio 直接播放。mpegts.js 模式可转为 AAC-LC 立体声。`
+      : `${source} → PCM · Web Audio 直接播放。`
+    if (wasm && transcodable) dom.audioRoute.textContent += 'mpegts.js 模式可转为 AAC-LC 立体声。'
   } else {
+    dom.audioHintTitle.textContent = 'AC-3 / E-AC-3 音频'
     dom.audioRoute.textContent = defaultAudioHelp
   }
   showTracks(videoTrack, audioTrack)
@@ -310,7 +314,7 @@ function populateTracks(probedTracks) {
       dom.engineSelect.value = 'wasm'
       dom.wasmCodecSelect.value = 'mpeg2'
     } else if (chosenVideo.codec === 'h264') {
-      if (audioSupported || !chosenAudio) {
+      if (TRANSCODE_AUDIO_CODECS.has(chosenAudio?.codec) || !chosenAudio) {
         dom.engineSelect.value = 'wasm'
         dom.wasmCodecSelect.value = 'h264'
         supportNote.push('H.264 使用 WASM 解码（支持隔行识别与 50 场去隔行）')
@@ -514,9 +518,9 @@ function describeMpegtsError(mpegts, type, detail, info, videoCodec) {
 }
 
 function showWasmLoading(kind, ready) {
-  const audio = kind === 'ac3'
+  const audio = WASM_AUDIO_CODECS.has(kind)
   let moduleName = 'AAC 编码器'
-  if (kind !== 'aac') {
+  if (kind !== 'aac-encoder') {
     const codec = audio ? codecLabel(selectedAudioTrack()?.codec || 'ac3') : wasmCodecLabel(kind)
     moduleName = `${codec} 解码器`
   }
@@ -556,7 +560,7 @@ async function startMpegtsSession(options = {}) {
   const mpegts = window.mpegts
   const videoTrack = selectedVideoTrack()
   const audioTrack = selectedAudioTrack()
-  const wasmAudio = Boolean(audioTrack && WASM_AUDIO_CODECS.has(audioTrack.codec))
+  const wasmAudio = Boolean(audioTrack && TRANSCODE_AUDIO_CODECS.has(audioTrack.codec))
   const remuxCandidate = Boolean(videoTrack && wasmAudio)
   dom.mseVideo.style.visibility = 'hidden'
   setStage('video')
@@ -571,7 +575,7 @@ async function startMpegtsSession(options = {}) {
   if (remuxCandidate) {
     const check = isAacTranscodeSupported()
     pendingAacCheck = check
-    showWasmLoading('aac', check)
+    showWasmLoading('aac-encoder', check)
     useRemuxAudio = await check
     if (pendingAacCheck !== check) return
     pendingAacCheck = null
@@ -587,7 +591,7 @@ async function startMpegtsSession(options = {}) {
       : `${codecLabel(audioTrack.codec)} → PCM · Web Audio 混合播放`
   }
   const FileBlobLoader = useRemuxAudio
-    ? createRemuxAudioLoader(mpegts, file, videoTrack, audioTrack)
+    ? createRemuxAudioLoader(mpegts, file, videoTrack, audioTrack, showWasmLoading)
     : createFileBlobLoader(mpegts, file)
   if (useRemuxAudio) {
     mpegtsBaseStatus = `mpegts.js · WASM ${codecLabel(audioTrack.codec)}→AAC 音频`
@@ -696,6 +700,7 @@ async function startMpegtsSession(options = {}) {
       )
     }
     hybrid = new HybridAudioPlayer({
+      onLoading: showWasmLoading,
       video: dom.mseVideo,
       onError: handleHybridFailure,
       onAudioInfo: (info) => {
@@ -783,7 +788,12 @@ function handleWasmState(state) {
     const audioText = state.audioCodec ? codecLabel(state.audioCodec) : '无声'
     let statusText
     if (state.videoCodec === 'avs2') {
-      if (activeWasmInfo) activeWasmInfo.singleThread = Boolean(state.singleThread)
+      if (activeWasmInfo) {
+        activeWasmInfo.singleThread = Boolean(state.singleThread)
+        if (state.singleThread && state.threads === 1 && activeWasmInfo.threads > 1) {
+          activeWasmInfo.avs2Label = '单线程回退'
+        }
+      }
       statusText = `WASM AVS2 ${activeWasmInfo?.avs2Label || (state.singleThread ? '单线程' : `${state.threads} 线程`)}播放中 · 音频 ${audioText}`
     } else if (state.videoCodec === 'avsplus') {
       statusText = `WASM AVS+ 播放中 · 音频 ${audioText}`
@@ -907,14 +917,14 @@ async function startWasmPlayback(options = {}) {
   let audioTrack = selectedAudioTrack()
   let audioNote = ''
   if (audioTrack && !WASM_AUDIO_CODECS.has(audioTrack.codec)) {
-    audioNote = `所选音频轨为 ${codecLabel(audioTrack.codec)}，WASM 音频解码仅支持 AC-3/E-AC-3，将静音播放`
+    audioNote = `所选音频轨为 ${codecLabel(audioTrack.codec)}，WASM 暂不支持该音轨，将静音播放`
     audioTrack = null
   } else if (!audioTrack && codec) {
     audioNote = '未选择可用音频轨，将静音播放'
   }
   if (!codec && !audioTrack) {
     handlePlaybackError(
-      `当前轨道组合无可用的 WASM 解码内容：视频需 H.264 / AVS+ / AVS2 / MPEG-2，音频需 AC-3 / E-AC-3${videoTrack ? `（当前视频为 ${codecLabel(videoTrack.codec)}）` : ''}`,
+      `当前轨道组合无可用的 WASM 解码内容：视频需 H.264 / AVS+ / AVS2 / MPEG-2，音频需 AC-3 / E-AC-3 / AAC / MPEG Audio${videoTrack ? `（当前视频为 ${codecLabel(videoTrack.codec)}）` : ''}`,
     )
     return
   }
@@ -952,6 +962,13 @@ async function startWasmPlayback(options = {}) {
   dom.btnPause.disabled = true
   setTransport(true)
   const player = new WasmPlayer({
+    onLoading: showWasmLoading,
+    onWarning(event) {
+      if (event.code === 'audio-unavailable' && activeWasmInfo) {
+        activeWasmInfo.audioCodec = null
+        dom.audioRoute.textContent = '音频解码器加载失败，已切换为静音播放。'
+      }
+    },
     renderer,
     deinterlace: dom.deinterlaceSelect.value,
     onState: handleWasmState,
@@ -969,7 +986,7 @@ async function startWasmPlayback(options = {}) {
       audioTrack,
       threads,
       avs2SingleThread: avs2Mode?.single,
-      skipNonReferenceFrames: avs2Mode?.skip ?? false,
+      skipNonReferenceFrames: avs2Mode?.single ? avs2Mode.skip : undefined,
       audioOffsetMs: Number(dom.audioOffsetInput.value) || 0,
       seekTargetPts: options.seekTargetPts ?? null,
     })
@@ -1209,7 +1226,7 @@ async function runBenchmark() {
   const wantVideo = dom.benchDoVideo.checked && !dom.benchDoVideo.disabled
   const wantAudio = dom.benchDoAudio.checked && !dom.benchDoAudio.disabled
   if (!wantVideo && !wantAudio) {
-    dom.benchStatus.textContent = '请勾选至少一个可测试项（视频需 H.264 / AVS+ / AVS2 / MPEG-2，音频需 AC-3 / E-AC-3）'
+    dom.benchStatus.textContent = '请勾选至少一个可测试项（视频需 H.264 / AVS+ / AVS2 / MPEG-2，音频需 AC-3 / E-AC-3 / AAC / MPEG Audio）'
     return
   }
   if (wantVideo && (!videoTrack || !codec)) {
@@ -1217,7 +1234,7 @@ async function runBenchmark() {
     return
   }
   if (wantAudio && (!audioTrack || !WASM_AUDIO_CODECS.has(audioTrack.codec))) {
-    dom.benchStatus.textContent = '当前音频轨不支持 WASM 解码测试（支持 AC-3 / E-AC-3）'
+    dom.benchStatus.textContent = '当前音频轨不支持 WASM 解码测试（支持 AC-3 / E-AC-3 / AAC / MPEG Audio）'
     return
   }
 
@@ -1264,6 +1281,7 @@ async function runBenchmark() {
         const label = compare ? `${count} 线程 · ` : ''
         dom.benchStatus.textContent = `${label}正在测试视频解码…`
         const result = await runVideoBenchmark({
+          onLoading: showWasmLoading,
           file: currentFile,
           videoTrack,
           codec,
@@ -1284,6 +1302,7 @@ async function runBenchmark() {
     if (wantAudio) {
       dom.benchStatus.textContent = `提取音频 ES（最多 ${audioMax} 帧）…`
       const result = await runAudioBenchmark({
+        onLoading: showWasmLoading,
         file: currentFile,
         audioTrack,
         maxFrames: audioMax,
@@ -1451,7 +1470,6 @@ function bindBenchmarkControls() {
 
 function init() {
   cacheDom()
-  DecoderWorkerClient.onLoading = showWasmLoading
   defaultAudioHelp = dom.audioRoute.textContent
   initAppearance()
   bindControls({

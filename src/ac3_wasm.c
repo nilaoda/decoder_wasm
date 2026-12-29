@@ -11,7 +11,7 @@
 #include "libavutil/log.h"
 
 /*
- * Small C bridge around FFmpeg's AC-3/E-AC-3 decoders.
+ * Small C bridge around FFmpeg's floating-point audio decoders.
  *
  * The JavaScript side writes one access unit into the handle's input buffer,
  * calls ac3w_decode(), and reads interleaved float32 PCM from ac3w_output().
@@ -105,11 +105,16 @@ static int receive_frame(Ac3WasmDecoder *decoder)
     return samples;
 }
 
-EMSCRIPTEN_KEEPALIVE Ac3WasmDecoder *ac3w_create(void)
+EMSCRIPTEN_KEEPALIVE Ac3WasmDecoder *ac3w_create(int kind)
 {
-    // FFmpeg's E-AC-3 decoder also decodes classic AC-3 (bsid <= 10), so one
-    // decoder implementation covers both bitstreams and saves WASM size.
-    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_EAC3);
+    // Shared ABI across the three builds. EAC3 also decodes legacy AC3.
+    static const char *const names[] = {
+        "eac3", "aac", "aac_latm", "mp1float", "mp2float", "mp3float"
+    };
+    if (kind < 0 || (size_t)kind >= sizeof(names) / sizeof(names[0])) {
+        return NULL;
+    }
+    const AVCodec *codec = avcodec_find_decoder_by_name(names[kind]);
     Ac3WasmDecoder *decoder;
 
     av_log_set_level(AV_LOG_ERROR);
@@ -155,13 +160,14 @@ EMSCRIPTEN_KEEPALIVE uint8_t *ac3w_input(Ac3WasmDecoder *decoder, int size)
         return NULL;
     }
     if (size > decoder->input_capacity) {
-        uint8_t *resized = realloc(decoder->input, (size_t)size);
+        uint8_t *resized = realloc(decoder->input, (size_t)size + AV_INPUT_BUFFER_PADDING_SIZE);
         if (!resized) {
             return NULL;
         }
         decoder->input = resized;
         decoder->input_capacity = size;
     }
+    memset(decoder->input + size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
     return decoder->input;
 }
 

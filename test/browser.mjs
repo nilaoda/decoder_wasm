@@ -43,7 +43,7 @@ test('Offline WASM playback renders video, seeks, stops and releases its workers
     const cache = await caches.open((await caches.keys())[0])
     return (await cache.keys()).filter(request => request.url.endsWith('.wasm.gz')).length
   })
-  assert.equal(modules, 7)
+  assert.equal(modules, 9)
   await page.setInputFiles('#fileInput', { name: 'test.ts', mimeType: 'video/mp2t', buffer: ts })
   await page.selectOption('#engineSelect', 'wasm')
   await page.click('#btnPlay')
@@ -63,5 +63,30 @@ test('Offline WASM playback renders video, seeks, stops and releases its workers
   await page.click('#btnStop')
   await Promise.all(stopped)
   assert.equal(page.workers().length, 0)
+
+  // Probe succeeded but the worker cannot load its module. The SDK owns
+  // the live reader even before the first playback read.
+  const failed = await page.evaluate(async bytes => {
+    const { createPlayer } = await import('../player/index.js')
+    let cancelled = 0
+    const stream = new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array(bytes)) },
+      cancel() { cancelled++ },
+    })
+    const player = await createPlayer({
+      source: stream,
+      canvas: document.createElement('canvas'),
+      wasmBaseUrl: new URL('./missing/', location.href),
+    })
+    try {
+      await player.play()
+      return null
+    } catch {
+      return { cancelled, locked: stream.locked }
+    } finally {
+      player.destroy()
+    }
+  }, [...ts.subarray(0, 188 * 16)])
+  assert.deepEqual(failed, { cancelled: 1, locked: false })
   assert.deepEqual(errors, [])
 })

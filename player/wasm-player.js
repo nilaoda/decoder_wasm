@@ -1,8 +1,10 @@
-// WASM playback engine: streams TS from a File, extracts video/audio ES,
-// decodes in Workers, renders YUV frames on canvas and plays AC-3/E-AC-3 via
+// WASM playback engine: streams TS from a sequential or seekable source, extracts video/audio ES,
+// decodes in Workers, renders YUV frames on canvas and plays PCM via
 // WebAudio. The AudioContext clock drives both audio scheduling and video
 // presentation timing.
 
+import { LiveBuffer } from './live-buffer.js'
+import { readChunks, waitForResult } from './source.js'
 import { DecoderWorkerClient } from './decoder-client.js'
 import { TsStreamParser, estimateFrameDurationTicks } from './ts-utils.js'
 
@@ -50,6 +52,11 @@ export class WasmPlayer {
     onStats,
     onEnded,
     onError,
+    onMediaInfo,
+    onLoading,
+    onWarning,
+    workerUrl,
+    wasmBaseUrl,
     deinterlace = 'auto',
   }) {
     this.renderer = renderer
@@ -57,6 +64,9 @@ export class WasmPlayer {
     this.onStats = onStats
     this.onEnded = onEnded
     this.onError = onError
+    this.onMediaInfo = onMediaInfo
+    this.onWarning = onWarning
+    this.resources = { workerUrl, wasmBaseUrl, onLoading }
     this.deinterlaceMode = normalizeDeinterlaceMode(deinterlace)
     this.volume = 1
     this.active = null
@@ -100,6 +110,10 @@ export class WasmPlayer {
 
   async start({
     file,
+    source,
+    live = false,
+    liveConfig = {},
+    paused = false,
     videoTrack = null,
     videoCodec = null,
     audioTrack = null,
@@ -126,13 +140,17 @@ export class WasmPlayer {
     const resumePromise = ctx.state === 'running' ? Promise.resolve() : ctx.resume()
     const session = {
       stopped: false,
-      paused: false,
+      paused,
       finished: false,
       audioOnly: !hasVideo,
       hasVideo,
       ctx,
       gain,
       file,
+      source,
+      controller: new AbortController(),
+      generation: 0,
+      scheduledSources: new Set(),
       videoCodec: hasVideo ? videoCodec : null,
       threads,
       audioCodec: audioTrack?.codec ?? null,
@@ -157,7 +175,6 @@ export class WasmPlayer {
       ptsSamples: [],
       startCtxTime: null,
       scheduledAudioUntil: 0,
-      audioSyntheticOffset: 0,
       audioFrames: 0,
       audioSampleRate: 0,
       audioChannels: 0,
@@ -166,6 +183,7 @@ export class WasmPlayer {
       audioDone: !audioTrack,
       rafId: 0,
       lastFrame: null,
+      mediaInfo: {},
       lastPresentation: null,
       bytesRead: 0,
       statsLastAt: 0,
@@ -176,45 +194,67 @@ export class WasmPlayer {
       intervalDecodeMs: 0,
     }
     this.active = session
+    if (live) {
+      try {
+        session.live = new LiveBuffer(session, liveConfig, () => this.#resetTimeline(session))
+      } catch (error) {
+        this.stop()
+        throw error
+      }
+    }
     this.onState?.({
       status: 'loading',
       videoCodec: session.videoCodec,
       audioCodec: session.audioCodec,
-      threads,
+      threads: session.threads,
       singleThread: Boolean(session.singleThread),
     })
 
     try {
-      await resumePromise
+      await waitForResult(resumePromise, session.controller.signal)
       if (session.stopped) return
       if (hasVideo) {
-        const autoSingleThread = (
-          typeof SharedArrayBuffer === 'undefined' || !globalThis.crossOriginIsolated
-        )
-        const singleThread = videoCodec === 'avs2' && (
-          avs2SingleThread === undefined ? autoSingleThread : Boolean(avs2SingleThread)
-        )
-        const resolvedSkip = skipNonReferenceFrames === undefined
-          ? (singleThread ? 'auto' : false)
-          : skipNonReferenceFrames
-        session.videoWorker = new DecoderWorkerClient(
-          videoDecoderKind(videoCodec),
-          {
-            threads,
+        const avs2 = videoCodec === 'avs2'
+        const available = typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated
+        const single = avs2 && (avs2SingleThread || threads === 1 || !available)
+        const initVideo = async singleThread => {
+          session.videoWorker = new DecoderWorkerClient(videoDecoderKind(videoCodec), {
+            ...this.resources,
+            threads: singleThread ? 1 : threads,
             singleThread,
-            skipNonReferenceFrames: videoCodec === 'avs2' && singleThread ? resolvedSkip : false,
-          },
-        )
-        const readyInfo = await session.videoWorker.ready
-        session.singleThread = Boolean(readyInfo?.info?.singleThread)
+            skipNonReferenceFrames: singleThread ? skipNonReferenceFrames ?? 'auto' : false,
+          })
+          const ready = await session.videoWorker.ready
+          session.singleThread = Boolean(ready.info.singleThread)
+          if (session.singleThread) session.threads = 1
+        }
+        try {
+          await initVideo(single)
+        } catch (error) {
+          if (session.stopped || !avs2 || single) throw error
+          session.videoWorker?.close()
+          this.onWarning?.({ code: 'thread-fallback', error })
+          if (session.stopped) return
+          await initVideo(true)
+        }
         if (session.stopped) {
           session.videoWorker?.close()
           return
         }
       }
       if (audioTrack) {
-        session.audioWorker = new DecoderWorkerClient('ac3', {})
-        await session.audioWorker.ready
+        try {
+          session.audioWorker = new DecoderWorkerClient(audioTrack.codec, this.resources)
+          await session.audioWorker.ready
+        } catch (error) {
+          if (session.stopped || !hasVideo) throw error
+          session.audioWorker?.close()
+          session.audioWorker = null
+          session.audioCodec = null
+          session.audioDone = true
+          audioTrack = null
+          this.onWarning?.({ code: 'audio-unavailable', error })
+        }
         if (session.stopped) {
           session.videoWorker?.close()
           session.audioWorker?.close()
@@ -224,6 +264,7 @@ export class WasmPlayer {
     } catch (error) {
       if (!session.stopped) {
         this.#fail(session, error)
+        throw error
       }
       return
     }
@@ -233,24 +274,28 @@ export class WasmPlayer {
       videoCodec: hasVideo ? videoDecoderKind(videoCodec) : null,
       audioPid: audioTrack?.pid ?? null,
       audioCodec: audioTrack?.codec ?? null,
-      onVideo: (frame) => session.videoEsQueue.push(frame),
-      onAudio: (frame) => session.audioEsQueue.push(frame),
+      initialPts: session.seekTargetPts,
+      onVideo: frame => session.live ? session.live.enqueue(frame, true) : session.videoEsQueue.push(frame),
+      onAudio: frame => session.live ? session.live.enqueue(frame, false) : session.audioEsQueue.push(frame),
+      onDiscontinuity: session.live ? () => session.live.discontinuity() : undefined,
     })
 
     if (session.audioOnly) {
       // Audio-only mode schedules PCM sequentially on the AudioContext clock.
-      session.startCtxTime = ctx.currentTime + PRE_ROLL_SECONDS
+      session.startCtxTime = ctx.currentTime + (session.live?.target ?? PRE_ROLL_SECONDS)
     }
 
+    if (session.paused) ctx.suspend().catch(() => {})
     this.onState?.({
-      status: 'playing',
+      status: session.paused ? 'paused' : 'playing',
       videoCodec: session.videoCodec,
       audioCodec: session.audioCodec,
-      threads,
+      threads: session.threads,
       singleThread: Boolean(session.singleThread),
     })
 
-    this.#runReader(session)
+    if (session.stopped) return
+    if (file || source) void this.#runReader(session)
     if (hasVideo) {
       this.#runVideoPump(session)
     }
@@ -259,11 +304,16 @@ export class WasmPlayer {
       if (session.stopped) {
         return
       }
-      session.rafId = requestAnimationFrame(renderTick)
-      if (!session.paused || (session.hasVideo && !session.lastFrame)) {
-        this.#renderTick(session)
+      try {
+        if (!session.paused || (session.hasVideo && !session.lastFrame)) {
+          this.#renderTick(session)
+        }
+        if (!session.paused) this.#emitStats(session)
+      } catch (error) {
+        if (!session.stopped) this.#fail(session, error)
+        return
       }
-      if (!session.paused) this.#emitStats(session)
+      if (!session.stopped) session.rafId = requestAnimationFrame(renderTick)
     }
     session.rafId = requestAnimationFrame(renderTick)
   }
@@ -284,14 +334,16 @@ export class WasmPlayer {
       return session.paused
     }
     session.paused = paused
+    if (!session.parser) return paused
     if (paused) {
       session.ctx.suspend().catch(() => {})
     } else {
       session.statsLastAt = 0
+      session.live?.resume()
       session.ctx.resume().catch(() => {})
     }
     this.onState?.({
-      status: paused ? 'paused' : 'playing',
+      status: session.paused ? 'paused' : 'playing',
       videoCodec: session.videoCodec,
       audioCodec: session.audioCodec,
       threads: session.threads,
@@ -314,45 +366,102 @@ export class WasmPlayer {
     this.#cleanupSession(session)
   }
 
-  #runReader(session) {
-    const file = session.file
-    let position = 0
-    const run = async () => {
-      try {
-        while (!session.stopped) {
-          if (session.paused && (session.audioOnly || session.lastFrame)) {
-            await sleep(30)
-            continue
-          }
-          if (
-            session.videoEsQueue.length >= VIDEO_ES_QUEUE_LIMIT
-            || session.audioEsQueue.length >= AUDIO_ES_QUEUE_LIMIT
-          ) {
-            await sleep(10)
-            continue
-          }
-          if (position >= file.size) {
-            session.parser.flush()
-            session.readerDone = true
-            return
-          }
-          const end = Math.min(file.size, position + READ_CHUNK_SIZE)
-          const buffer = await file.slice(position, end).arrayBuffer()
-          if (session.stopped) {
-            return
-          }
-          position = end
-          session.bytesRead = position
-          session.parser.push(new Uint8Array(buffer))
-          await sleep(0)
-        }
-      } catch (error) {
-        if (!session.stopped) {
-          this.#fail(session, error)
-        }
+  async #runReader(session) {
+    const signal = session.controller.signal
+    const chunks = session.source
+      ? session.source.chunks({ signal })
+      : readChunks(session.file, { signal, blockSize: READ_CHUNK_SIZE })
+    try {
+      for await (const chunk of chunks) {
+        if (session.stopped) return
+        await this.push(chunk)
       }
+      if (!session.stopped) this.flush()
+    } catch (error) {
+      if (!session.stopped) this.#fail(session, error)
     }
-    void run()
+  }
+
+  async push(chunk) {
+    const session = this.active
+    if (!session?.parser || session.readerDone) throw new Error('Player is not accepting data')
+    if (session.pushing) throw new Error('Await the previous push first')
+    session.pushing = true
+    try {
+      const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk)
+      for (let i = 0; i < bytes.length; i += READ_CHUNK_SIZE) {
+        while (!session.stopped) {
+          const paused = session.paused && (session.audioOnly || session.lastFrame)
+          if (session.live) {
+            if (!paused || session.live.catchUp) break
+          } else if (!paused && session.videoEsQueue.length < VIDEO_ES_QUEUE_LIMIT) {
+            // Never block the reader on audio while waiting for the first video keyframe.
+            if (session.startCtxTime === null && session.audioEsQueue.length >= AUDIO_ES_QUEUE_LIMIT) {
+              session.audioEsQueue.splice(0, session.audioEsQueue.length - AUDIO_ES_QUEUE_LIMIT + 1)
+            }
+            if (session.audioEsQueue.length < AUDIO_ES_QUEUE_LIMIT) break
+          }
+          await sleep(10)
+        }
+        session.controller.signal.throwIfAborted()
+        const block = bytes.subarray(i, i + READ_CHUNK_SIZE)
+        session.parser.push(block)
+        session.bytesRead += block.length
+        if (block.length === READ_CHUNK_SIZE) await sleep(0)
+      }
+    } finally {
+      session.pushing = false
+    }
+  }
+
+  flush() {
+    const session = this.active
+    if (!session || session.readerDone) return
+    if (session.pushing) throw new Error('Await the previous push first')
+    session.parser.flush()
+    session.readerDone = true
+  }
+
+  #resetTimeline(session) {
+    session.generation++
+    session.videoEsQueue.length = 0
+    session.audioEsQueue.length = 0
+    session.displayQueue.length = 0
+    session.ptsSamples.length = 0
+    session.basePts = session.lastVideoTimestamp = session.firstVideoTimestamp = null
+    session.timelineStartPts = null
+    session.startCtxTime = session.audioOnly ? session.ctx.currentTime + session.live.target : null
+    session.scheduledAudioUntil = 0
+    session.decodedFrameIndex = 0
+    for (const source of session.scheduledSources) source.stop()
+    session.scheduledSources.clear()
+    session.gain.disconnect()
+    session.gain = session.ctx.createGain()
+    session.gain.gain.value = this.volume
+    session.gain.connect(session.ctx.destination)
+    this.renderer?.reset({ keepPicture: true })
+    this.onWarning?.({ code: 'discontinuity' })
+  }
+
+  async #decode(session, kind, item) {
+    session.live?.consume(item)
+    const worker = session[kind + 'Worker']
+    const generation = session.generation
+    if ((worker.generation ?? 0) !== generation) {
+      await worker.reset()
+      worker.generation = generation
+    }
+    if (session.stopped || generation !== session.generation) return null
+    try {
+      const response = await worker.decode(item.data, item.pts ?? 0)
+      if (generation !== session.generation) return null
+      if (response.audio) response.audio.pts = item.pts
+      return response
+    } catch (error) {
+      if (!session.live || session.stopped || !Number.isInteger(error.code)) throw error
+      session.live.discontinuity()
+      return null
+    }
   }
 
   #runVideoPump(session) {
@@ -389,7 +498,8 @@ export class WasmPlayer {
               )
             }
           }
-          const response = await session.videoWorker.decode(item.data, item.pts ?? 0)
+          const response = await this.#decode(session, 'video', item)
+          if (!response) continue
           if (session.stopped) {
             return
           }
@@ -508,7 +618,8 @@ export class WasmPlayer {
             continue
           }
           const item = session.audioEsQueue.shift()
-          const response = await session.audioWorker.decode(item.data, item.pts ?? 0)
+          const response = await this.#decode(session, 'audio', item)
+          if (!response) continue
           if (session.stopped) {
             return
           }
@@ -574,8 +685,11 @@ export class WasmPlayer {
       return
     }
     const pcm = new Float32Array(audio.buffer)
-    session.audioSampleRate = sampleRate
-    session.audioChannels = channels
+    if (session.audioSampleRate !== sampleRate || session.audioChannels !== channels) {
+      session.audioSampleRate = sampleRate
+      session.audioChannels = channels
+      this.#mediaInfo(session, { audioCodec: session.audioCodec, audioSampleRate: sampleRate, audioChannels: channels })
+    }
     const audioBuffer = session.ctx.createBuffer(channels, samples, sampleRate)
     const channelScratch = new Float32Array(samples)
     for (let channel = 0; channel < channels; channel++) {
@@ -586,21 +700,17 @@ export class WasmPlayer {
     }
 
     let when
-    if (
-      session.timelineStartPts !== null
-      && audio.pts !== null
-      && Number.isFinite(audio.pts)
-    ) {
-      if (audio.pts < session.timelineStartPts) {
-        return
-      }
-      when = session.startCtxTime
-        + (audio.pts - session.timelineStartPts) / TICKS_PER_SECOND
+    if (session.timelineStartPts !== null && Number.isFinite(audio.pts)) {
+      if (audio.pts < session.timelineStartPts) return
+      when = session.startCtxTime + (audio.pts - session.timelineStartPts) / TICKS_PER_SECOND
+    } else if (session.scheduledAudioUntil) {
+      // A PES can contain multiple LATM frames with only one timestamp.
+      // The preceding end time already includes latency and user offset.
+      when = session.scheduledAudioUntil
     } else {
-      when = session.startCtxTime + session.audioSyntheticOffset
-      session.audioSyntheticOffset += audioBuffer.duration
+      when = session.startCtxTime
     }
-    if (session.hasVideo) {
+    if (session.hasVideo && (Number.isFinite(audio.pts) || !session.scheduledAudioUntil)) {
       when -= this.#audioOutputLatency(session) + session.userOffsetSeconds
     }
     if (when < session.ctx.currentTime + 0.01) {
@@ -613,6 +723,8 @@ export class WasmPlayer {
     const source = session.ctx.createBufferSource()
     source.buffer = audioBuffer
     source.connect(session.gain)
+    session.scheduledSources.add(source)
+    source.onended = () => session.scheduledSources.delete(source)
     source.start(when)
     session.scheduledAudioUntil = when + audioBuffer.duration
     session.audioFrames += 1
@@ -622,7 +734,7 @@ export class WasmPlayer {
     const now = session.ctx.currentTime
     if (session.startCtxTime === null) {
       if (session.displayQueue.length === 0) {
-        if (session.videoFlushed && session.decodedFrames === 0) {
+        if (session.videoFlushed && session.decodedFrameIndex === 0) {
           this.#fail(session, new Error('未能从该视频轨解码出画面，请确认视频编码类型是否正确'))
         } else {
           this.#maybeFinish(session)
@@ -633,7 +745,7 @@ export class WasmPlayer {
       // Align the playback timeline to the first decodable video frame and
       // drop audio ahead of it (e.g. mid-GOP file starts or audio lead-in).
       session.timelineStartPts = videoStartPts
-      session.startCtxTime = now + PRE_ROLL_SECONDS
+      session.startCtxTime = now + (session.live?.preRoll ?? PRE_ROLL_SECONDS)
     }
     // A paused seek still needs one picture while the audio clock is suspended.
     if (!session.paused && now < session.startCtxTime) return
@@ -659,7 +771,16 @@ export class WasmPlayer {
         deinterlace: presentationToRender.deinterlace,
         field: presentationToRender.field,
       })
-      session.lastFrame = presentationToRender.frame
+      const frame = presentationToRender.frame
+      if (!session.lastFrame || session.lastFrame.width !== frame.width || session.lastFrame.height !== frame.height) {
+        this.#mediaInfo(session, {
+          width: frame.width, height: frame.height, bitDepth: frame.bitDepth,
+          interlaced: frame.interlaced, sourceFps: 90000 / session.frameDurationTicks,
+          videoCodec: session.videoCodec, audioCodec: session.audioCodec,
+          threads: session.threads, singleThread: Boolean(session.singleThread),
+        })
+      }
+      session.lastFrame = frame
       session.lastPresentation = presentationToRender
       session.renderedFrames += 1
     }
@@ -680,7 +801,7 @@ export class WasmPlayer {
       if (session.ctx.currentTime < session.startCtxTime) {
         return
       }
-      if (session.scheduledAudioUntil > session.ctx.currentTime + 0.05) {
+      if (session.scheduledAudioUntil > session.ctx.currentTime) {
         return
       }
     }
@@ -695,6 +816,11 @@ export class WasmPlayer {
       this.active = null
     }
     this.onEnded?.()
+  }
+
+  #mediaInfo(session, fields) {
+    session.mediaInfo = { ...session.mediaInfo, ...fields }
+    this.onMediaInfo?.(session.mediaInfo)
   }
 
   #emitStats(session) {
@@ -735,6 +861,8 @@ export class WasmPlayer {
       audioSampleRate: session.audioSampleRate,
       audioChannels: session.audioChannels,
       displayQueue: session.displayQueue.length,
+      bufferedBytes: session.live?.bytes,
+      liveLatency: session.live?.latency,
       width: frame?.width ?? 0,
       height: frame?.height ?? 0,
       bitDepth: frame?.bitDepth ?? 0,
@@ -767,6 +895,8 @@ export class WasmPlayer {
   }
 
   #cleanupSession(session) {
+    session.controller.abort()
+    session.scheduledSources.clear()
     try {
       session.videoWorker?.close()
     } catch {

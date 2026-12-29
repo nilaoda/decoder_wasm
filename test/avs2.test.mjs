@@ -7,7 +7,7 @@ import { Avs2Decoder, createAvs2Decoder } from '../src/avs2-decoder.js'
 import { Avs2SingleDecoder, createAvs2SingleDecoder } from '../src/avs2-single-decoder.js'
 import { Avs2ReferenceFilter } from '../src/avs2-reference-filter.js'
 import { avsFixture } from '../scripts/fixtures-dir.mjs'
-import { TsStreamParser } from '../demo/ts-utils.js'
+import { TsStreamParser } from '../player/ts-utils.js'
 import { buildTs } from './ts-builder.mjs'
 import { splitAvs2Frames } from '../src/avs2-frames.js'
 

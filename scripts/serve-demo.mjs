@@ -53,7 +53,7 @@ function securityHeaders() {
 async function localWorker(filePath) {
   const source = await fs.promises.readFile(filePath, 'utf8')
   const hash = createHash('sha256').update(source)
-  for (const dir of ['demo', 'demo/vendor', 'src', 'dist']) {
+  for (const dir of ['demo', 'demo/vendor', 'player', 'src', 'dist']) {
     const folder = path.join(ROOT, dir)
     const files = await fs.promises.readdir(folder, { withFileTypes: true })
     for (const file of files) {

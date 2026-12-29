@@ -58,6 +58,11 @@ export async function loadWasmBytes(url) {
 }
 
 export async function loadGzippedModule(factory, wasmGzUrl, moduleOptions = {}) {
+  if (moduleOptions.wasmBaseUrl) {
+    const { wasmBaseUrl, ...rest } = moduleOptions
+    moduleOptions = rest
+    wasmGzUrl = new URL(wasmGzUrl.pathname.split('/').pop(), wasmBaseUrl)
+  }
   if (typeof moduleOptions.instantiateWasm === 'function') {
     return factory(moduleOptions)
   }

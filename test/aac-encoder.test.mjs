@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { createAacEncoder } from '../src/aac-encoder.js'
-import { isAacTranscodeSupported } from '../demo/remux-loader.js'
+import { isAacTranscodeSupported } from '../player/remux-loader.js'
 
 const SAMPLE_RATE_INDEX = new Map([
   [96000, 0], [88200, 1], [64000, 2], [48000, 3], [44100, 4], [32000, 5],

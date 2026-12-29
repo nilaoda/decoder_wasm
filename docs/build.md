@@ -42,6 +42,8 @@ git clone --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk.git 
 
 ```bash
 npm run build:ac3       # dist/ac3_decoder.{js,wasm.gz}
+npm run build:aac       # dist/aac_decoder.{js,wasm.gz}
+npm run build:mpeg-audio # dist/mpeg_audio_decoder.{js,wasm.gz}
 npm run build:avs-plus  # dist/avs_plus_decoder.{js,wasm.gz}
 npm run build:mpeg2     # dist/mpeg2_decoder.{js,wasm.gz}
 npm run build:avs2      # dist/avs2_decoder.{js,wasm.gz}
@@ -52,6 +54,7 @@ npm run build           # 依次构建全部模块（含 AVS2 单线程变体）
 ```
 
 - 各构建脚本在 emcc 链接完成后调用 `scripts/compress-wasm.mjs` 生成 `.wasm.gz` 并删除原始 `.wasm`。`build-ac3.sh`：`--disable-everything --enable-decoder=eac3 --enable-small`，按需启用解码器及所需依赖，`--disable-asm --disable-pthreads`；`-Os` + `-Wl,--gc-sections` + `-sMALLOC=emmalloc`。
+- `build-ac3.sh aac` 和 `build-ac3.sh mpeg_audio` 分别启用 FFmpeg 9.0.2 的 `aac,aac_latm` 和 `mp1float,mp2float,mp3float`，使用独立的构建目录。
 - `build-avs-plus.sh`：使用 FFmpeg master 的 `cavs` 解码器（支持 AVS1-P2/P16 Broadcasting profile）与 libavutil，关闭 asm/pthreads 构建单线程 WASM 模块；不再需要 `FFmpegSharedLibraries` 的 libcavs 补丁。
 - `build-mpeg2.sh`：FFmpeg 仅启用 `mpeg2video` 解码器与 libavutil，关闭全部 demuxer/muxer/filter 等组件，`--disable-asm --disable-pthreads`，`-Os -Wl,--gc-sections -sMALLOC=emmalloc`。
 - `build-h264.sh`：FFmpeg 仅启用 `h264` 解码器与 libavutil，同样关闭其余组件与线程，`-Os -Wl,--gc-sections -sMALLOC=emmalloc`，输出 `dist/h264_decoder.js` 与 gzip 后的 `.wasm.gz`。
@@ -84,6 +87,6 @@ npm run build           # 依次构建全部模块（含 AVS2 单线程变体）
 
 ## 发布源码与预编译模块
 
-执行 `npm run release`，脚本检查 Emscripten 7.0.5，在独立目录拉取固定版本依赖、应用补丁、编译七个模块并执行无素材测试。生成的 `decoder-wasm-<版本>.tar.gz` 位于 `DECODER_WASM_WORK` 指定的工作目录，包含项目源码、构建脚本、许可、测试、演示页、编译产物及对应的 FFmpeg 和已打补丁的 davs2 源码。解压后在根目录激活 SDK，运行 `DECODER_WASM_WORK="$PWD/sources" npm run build` 即可使用包内源码重建。
+执行 `npm run release`，脚本检查 Emscripten 7.0.5，在独立目录拉取固定版本依赖、应用补丁、编译九个模块并执行无素材测试。生成的 `decoder-wasm-<版本>.tar.gz` 位于 `DECODER_WASM_WORK` 指定的工作目录，包含项目源码、构建脚本、许可、测试、演示页、编译产物及对应的 FFmpeg 和已打补丁的 davs2 源码。解压后在根目录激活 SDK，运行 `DECODER_WASM_WORK="$PWD/sources" npm run build` 即可使用包内源码重建。
 
-发布 GitHub Release 时，请在对应版本的标签下附加这个压缩包。GitHub 自动生成的源码下载只包含 Git 跟踪的文件。
+发布脚本还会生成 `decoder-wasm-sdk-<版本>.tar.gz`。使用已有预编译模块时可单独执行 `npm run package:sdk`。发布 GitHub Release 时，请在对应版本的标签下同时附加 SDK 和完整源码压缩包。GitHub 自动生成的源码下载只包含 Git 跟踪的文件。

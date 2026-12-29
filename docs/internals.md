@@ -8,10 +8,11 @@
 docs/                 接口、播放器、构建、测试与性能文档
 src/
   decoder.js           统一解码入口与帧生命周期管理
-  ac3_wasm.c           AC-3/E-AC-3 C 封装（输入 ES 帧，输出交错 float32 PCM）
+  ac3_wasm.c           共享音频解码 C 封装（输入 ES 帧，输出交错 float32 PCM）
   ac3-decoder.js       AC-3/E-AC-3 JS API（Web / Worker / Node）
   wasm-loader.js       .wasm.gz 加载与解压（浏览器 DecompressionStream / Node zlib）
-  audio-frames.js      AC-3 / E-AC-3 ES 头解析与帧切分
+  audio-decoder.js     音频 PCM 输出与解码器管理
+  audio-frames.js      AC-3、E-AC-3、AAC 和 MPEG Audio 帧切分
   aac_encoder_wasm.c   AAC 编码器 C 封装（输入平面 float32 PCM，输出 ADTS 帧）
   aac-encoder.js       AAC 编码器 JS API（Web / Worker / Node）
   mpeg2_wasm.c         MPEG-2 C 封装（输入 ES 帧，输出 YUV420P）
@@ -31,6 +32,18 @@ src/
   avs2-refresh.js      Emscripten JS library：刷新 pthread 共享内存视图
 dist/                  预构建的 *.js / *.wasm.gz
 coi-sw.js              Service Worker：跨源隔离、离线资源与版本更新
+player/
+  index.js / index.d.ts 浏览器 SDK 入口和类型声明
+  source.js             HTTP、Range、Blob 和顺序流输入
+  live-buffer.js        直播队列与时间轴恢复
+  audio-remuxer.js      独立 TS 音频转码器
+  ts-utils.js           TS 节目探测、流式 ES 提取（H.264/AVS+/AVS2/MPEG-2、AC-3/E-AC-3/AAC/MPEG Audio）
+  decoder-worker.js     浏览器 Worker 中的 WASM 解码与基准 RPC 后端
+  decoder-client.js     主线程 RPC 客户端
+  wasm-player.js        WASM 播放引擎（WebAudio 时钟 + 视频队列，支持仅音频）
+  remux-loader.js       mpegts.js 音频转码重封装 loader（AC-3/E-AC-3 → AAC，流式重写 TS）
+  ts-seek.js            TS 首尾 PCR 时长计算与视频关键帧定位（seek 用）
+  yuv-renderer.js       WebGL2 YUV420P 8/10-bit 渲染器
 demo/
   index.html            拖放 TS 文件播放 + 纯解码性能测试演示页
   coi-serviceworker.js  注册 Service Worker，处理安装、离线状态和更新提示
@@ -41,14 +54,7 @@ demo/
   controls.js           播放控件、音量及键盘快捷键
   monitor.js            媒体信息、实时性能与线程对比
   fullscreen.js         全屏交互与控件自动隐藏
-  ts-utils.js           TS 节目探测、流式 ES 提取（H.264/AVS+/AVS2/MPEG-2、AC-3/E-AC-3）
-  decoder-worker.js     浏览器 Worker 中的 WASM 解码与基准 RPC 后端
-  decoder-client.js     主线程 RPC 客户端
-  wasm-player.js        WASM 播放引擎（WebAudio 时钟 + 视频队列，支持仅音频）
   hybrid-audio-player.js  mpegts.js 视频 + WASM AC-3/E-AC-3 混合播放回退引擎
-  remux-loader.js       mpegts.js 音频转码重封装 loader（AC-3/E-AC-3 → AAC，流式重写 TS）
-  ts-seek.js            TS 首尾 PCR 时长计算与视频关键帧定位（seek 用）
-  yuv-renderer.js       WebGL2 YUV420P 8/10-bit 渲染器
   mpegts-file-loader.js mpegts.js 的本地 File 分片 customLoader
   benchmark.js          页面基准测试（提取 ES + Worker 内纯解码计时）
   vendor/mpegts.js      带补丁的 mpegts.js 1.8.2（Apache-2.0）

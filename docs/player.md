@@ -10,7 +10,7 @@ npm run demo
 
 打开终端显示的播放器地址（默认 `http://localhost:4173/demo/`），拖入自己的 188 字节包长 MPEG-TS 文件，选择音视频轨道并点击播放按钮。文件在浏览器本地读取。端口被占用时可运行 `PORT=4174 npm run demo`。
 
-使用 `npm run demo` 打开播放器后，可按节目选择音视频轨道。播放 AVS+、AVS2 或 MPEG-2 时选择 WASM，播放 HEVC 时选择 mpegts.js。H.264 可以切换两种引擎。使用 AAC 音轨时请选择 mpegts.js。
+使用 `npm run demo` 打开播放器后，可按节目选择音视频轨道。播放 AVS+、AVS2 或 MPEG-2 时选择 WASM，播放 HEVC 时选择 mpegts.js。H.264 可以切换两种引擎。WASM 可直接解码 AAC 和 MPEG Audio，H.264 搭配 AAC 时默认使用 mpegts.js。
 
 - 在「解码设置」选择引擎和轨道，在「媒体信息」查看文件参数和全部轨道。解码后会显示分辨率、位深、音频采样率等可用信息。
 - 空格播放或暂停，左右方向键跳转 5 秒，`M` 静音，`F` 切换全屏。浏览器支持时，mpegts.js 视频可开启画中画。
@@ -22,7 +22,7 @@ npm run demo
 2. 在 Chrome 或 Edge 中点击右上角的「安装」或地址栏的安装图标。macOS Safari 使用「文件 → 添加到程序坞」，iPhone 和 iPad 使用「分享 → 添加到主屏幕」。
 3. 打开右上角「运行环境」，看到「离线资源已就绪」后，即可断网重新打开播放器。安装后从应用图标启动会使用独立窗口。
 
-浏览器首次联网时在后台缓存页面、脚本、图标和七个 WASM 模块。离线缓存仅包含播放器资源。媒体文件、文件名和播放记录都不会写入缓存。清除站点数据或浏览器回收缓存后，需要重新联网打开一次。
+浏览器首次联网时在后台缓存页面、脚本、图标和九个 WASM 模块。离线缓存仅包含播放器资源。媒体文件、文件名和播放记录都不会写入缓存。清除站点数据或浏览器回收缓存后，需要重新联网打开一次。
 
 播放器会在打开、恢复联网和长时间运行时检查更新。下载完成后会显示「新版本已就绪」。请在播放结束后点击「立即更新」，页面会刷新。如有多个播放器窗口，请先关闭其他窗口。也可以关闭所有窗口，下次启动时使用已下载的版本。
 
@@ -30,7 +30,7 @@ npm run demo
 
 - **拖入本地 MPEG-TS 文件播放**，全程在浏览器本地读取，不上传文件；全屏时隐藏工具栏/信息栏/提示和统计浮层，画面铺满，在底部显示悬浮播放控件和进度条（静止约 2.6 秒自动隐藏，移动鼠标或悬停控制条时显示，支持「退出全屏」按钮、双击画面或 Esc 退出）；
 - **mpegts.js 通用播放**：内置带补丁的 mpegts.js 1.8.2（包含 DVB AC-3/E-AC-3 描述符识别、`hasAudio:false` 视频静音回退、Worker 正则修复等必要补丁），使用自定义 loader 直接从本地 `File` 分片读取，用于 H.265/HEVC 等浏览器 MSE 支持的 TS 以及 H.264 的硬解对比。所选音轨为 AC-3/E-AC-3 时优先走**流式转码重封装**：WASM 解码音频并下混为立体声 → WASM AAC-LC 编码器（FFmpeg master NMR 算法，默认 192 kbps）生成 ADTS 帧 → 与原始视频 TS 包实时重封装成新的内存 MPEG-TS（重写 PAT/PMT，按原音频 PTS 并扣除 1 帧编码器预填充写入 AAC PES）→ 喂给 mpegts.js，让视频和 AAC 在同一 MSE 管线中由浏览器原生同步；支持缓冲满暂停后从映射位置继续转码。该路径不依赖 WebCodecs，纯局域网 HTTP 也能工作；仅当浏览器无法加载 WASM 编码器模块时回退到原来的 WebAudio 混合方案（通过 `requestVideoFrameCallback` + 音频输出延迟补偿同步，「解码设置」中的「音频偏移」可手动补偿蓝牙/HDMI 等设备延迟）；
-- **WASM 解码播放**：针对 H.264/AVS+/AVS2/MPEG-2 视频 + AC-3/E-AC-3 音频，页面内实现流式 TS 取轨/拆帧（PES 重组、H.264 Annex B NAL/AVS+/AVS2/MPEG-2 访问单元切分、AC-3/E-AC-3 帧切分）、Web Worker 中的 WASM 解码、WebGL2 YUV420P（8/10-bit）渲染与 WebAudio 时钟同步（含输出延迟补偿与手动偏移），支持暂停/继续/停止，可调 AVS2 线程数；H.264 在所选音频为 AC-3/E-AC-3 或无声时默认走 WASM 软解，H.264 + AAC 默认保留 mpegts.js 以提供 AAC 音频，也可手动切换；视频为其他编码时仍可选择「仅音频」模式播放 AC-3/E-AC-3；
+- **WASM 解码播放**：针对 H.264/AVS+/AVS2/MPEG-2 视频 + AC-3/E-AC-3、AAC 或 MPEG Audio 音频，页面内实现流式 TS 取轨/拆帧（PES 重组、H.264 Annex B NAL/AVS+/AVS2/MPEG-2 访问单元切分、音频帧切分）、Web Worker 中的 WASM 解码、WebGL2 YUV420P（8/10-bit）渲染与 WebAudio 时钟同步（含输出延迟补偿与手动偏移），支持暂停/继续/停止，可调 AVS2 线程数；H.264 在所选音频为 AC-3/E-AC-3 或无声时默认走 WASM 软解，H.264 + AAC 默认保留 mpegts.js 以提供 AAC 音频，也可手动切换；视频为其他编码时仍可选择「仅音频」模式播放 AC-3/E-AC-3；
 - **时长与 seek**：文件探测后解析首个/最后一个 PCR 计算 TS 时长（无 PCR 时回退首尾视频 PES PTS），播放器下方显示进度条与当前/总时长。拖动进度条时按字节比例定位视频关键帧（H.264 IDR、HEVC IRAP、MPEG-2 I 帧、AVS 序列头），从关键帧处重新开始解码/播放：WASM 路径跳解码到请求时间，mpegts/重封装路径从最近关键帧重启；跳转期间保留上一帧，直到新画面就绪。暂停时跳转会显示新画面并保持暂停。
 - **AVS2 单线程/跳帧控制**：「解码设置」中的「AVS2 线程」选择 1 时使用无 pthread 的 `avs2_single_decoder`，此时「单线程模式」可选 自动 / 跳帧 / 完整（localhost/HTTPS 跨源隔离下也可直接测试单线程路径）；线程数大于 1 时使用 `avs2_decoder` 多线程模块，「单线程模式」禁用且不提供跳帧（参考帧串行依赖，多线程跳帧无加速）。缺少 `SharedArrayBuffer` 或跨源隔离时线程选择禁用并强制使用单线程，「单线程模式」仍可选。自动=单线程并仅对 4K≥45fps 流自动跳帧；跳帧=单线程仅解码参考帧；完整=单线程完整解码全部帧（4K50 单线程会掉帧）。信息栏和状态栏显示「单线程·跳帧」「单线程·完整」等，Network 中只加载实际使用的 `avs2_single_decoder.*` 或 `avs2_decoder.*`。
 - **纯解码性能测试**：从 TS 中提取指定数量的视频访问单元（H.264/AVS+/AVS2/MPEG-2）或 AC-3/E-AC-3 帧，在 Worker 内仅统计 WASM 解码耗时，展示帧数、fps / 音频时长、相对实时倍率、分辨率/位深、采样率/声道和 WASM 堆内存（不含模块加载、TS 解复用与渲染）；
@@ -55,7 +55,7 @@ npm run demo
 
 仓库内置 `.github/workflows/pages.yml`，推送到 `main`（或手动触发 workflow）时会自动构建并部署静态演示站：
 
-- 部署内容：`_site/demo/`（演示页与 vendor）、`_site/src/`、`_site/dist/`、根目录 `coi-sw.js` 以及 `LICENSE`、`LICENSES/`、说明文件；根路径 `/` 会自动跳转到 `./demo/`。
+- 部署内容：`_site/demo/`（演示页与 vendor）、`_site/player/`、`_site/src/`、`_site/dist/`、根目录 `coi-sw.js` 以及 `LICENSE`、`LICENSES/`、说明文件；根路径 `/` 会自动跳转到 `./demo/`。
 - 使用前在仓库 **Settings → Pages → Build and deployment** 选择 **GitHub Actions** 作为 Source。
 - 站点地址：`https://<user>.github.io/<repo>/demo/`（若使用自定义域名则为 `https://<domain>/demo/`）。
 - **关于跨源隔离**：GitHub Pages 不支持自定义 COOP/COEP 响应头，演示页会在静态托管环境下注册根作用域 Service Worker（`coi-sw.js`），为同源响应补上 `Cross-Origin-Opener-Policy: same-origin` / `Cross-Origin-Embedder-Policy: require-corp` 并自动刷新一次，使 AVS2 pthread 可以使用 `SharedArrayBuffer`。首次打开可能看到“正在通过 Service Worker 启用跨源隔离”的提示并自动刷新；需要浏览器支持 Service Worker 和 `DecompressionStream`（用于解压 `.wasm.gz`）。若浏览器支持 `DecompressionStream` 但不支持或禁用了 Service Worker，MPEG-2 / AVS+ / AC-3 与 mpegts.js 仍可用，仅 AVS2 多线程不可用；若缺少 `DecompressionStream`，则所有 WASM 解码器都无法加载；可在构建时保留未压缩 `.wasm` 并调整加载方式。

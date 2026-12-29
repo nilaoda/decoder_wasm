@@ -12,7 +12,7 @@
 node --input-type=module -e "import { createDecoder } from './src/decoder.js'; const d = await createDecoder('ac3'); d.close(); console.log('AC-3 OK')"
 ```
 
-直接运行 `npm test` 可以执行无素材测试。执行一次 `npm ci` 安装浏览器测试依赖，再运行 `npm run test:browser`。该测试用 FFmpeg 在内存生成 MPEG-2 + AC-3 测试流，在 Chrome 中检查七个 WASM 模块的缓存，断网刷新后验证跨源隔离、实际渲染、暂停、跳转、停止和 Worker 释放。可通过 `CHROME_BIN` 指定浏览器可执行文件。
+直接运行 `npm test` 可以执行无素材测试。执行一次 `npm ci` 安装浏览器测试依赖，再运行 `npm run test:browser`。该测试用 FFmpeg 在内存生成 MPEG-2 + AC-3 测试流，在 Chrome 中检查九个 WASM 模块的缓存，断网刷新后验证跨源隔离、实际渲染、暂停、跳转、停止和 Worker 释放。可通过 `CHROME_BIN` 指定浏览器可执行文件。
 
 ## 准备测试素材
 

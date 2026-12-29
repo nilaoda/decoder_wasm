@@ -1,4 +1,4 @@
-// Frame splitters for raw AC-3 and E-AC-3 elementary streams.
+// Audio access unit framing shared by raw streams and TS PES assembly.
 
 // Frame size in 16-bit words indexed by [frmsizecod][fscod].
 // fscod: 0 = 48 kHz, 1 = 44.1 kHz, 2 = 32 kHz.
@@ -74,8 +74,56 @@ export function parseEac3Header(bytes, offset) {
   }
 }
 
+export const audioCodecs = Object.freeze(['ac3', 'eac3', 'aac', 'aac-latm', 'mp1', 'mp2', 'mp3', 'mpeg-audio'])
+
+const aacRates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+
+function parseAdts(bytes, offset) {
+  if (offset + 7 > bytes.length || bytes[offset] !== 0xff || (bytes[offset + 1] & 0xf6) !== 0xf0) return null
+  const sampleRate = aacRates[(bytes[offset + 2] >> 2) & 15]
+  const size = ((bytes[offset + 3] & 3) << 11) | (bytes[offset + 4] << 3) | (bytes[offset + 5] >> 5)
+  if (!sampleRate || size <= ((bytes[offset + 1] & 1) ? 7 : 9)) return null
+  return { size, sampleRate, samplesPerFrame: 1024 * (1 + (bytes[offset + 6] & 3)) }
+}
+
+// ISO/IEC 11172-3 and 13818-3 bitrates indexed by layer and bitrate_index.
+const mpeg1Rates = [
+  [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
+  [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
+  [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+]
+const lowLayer1 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256]
+const lowLayer23 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+
+export function parseMpegAudioHeader(bytes, offset = 0) {
+  if (offset + 4 > bytes.length || bytes[offset] !== 0xff || (bytes[offset + 1] & 0xe0) !== 0xe0) return null
+  const version = (bytes[offset + 1] >> 3) & 3
+  const layer = 4 - ((bytes[offset + 1] >> 1) & 3)
+  if (version === 1 || layer === 4) return null
+  const rates = version === 3 ? mpeg1Rates[layer - 1] : (layer === 1 ? lowLayer1 : lowLayer23)
+  const bitrate = rates[bytes[offset + 2] >> 4] * 1000
+  const sampleRate = [44100, 48000, 32000][(bytes[offset + 2] >> 2) & 3] / [4, 0, 2, 1][version]
+  if (!sampleRate || !bitrate) return null
+  const padding = (bytes[offset + 2] >> 1) & 1
+  const samplesPerFrame = layer === 1 ? 384 : (layer === 3 && version !== 3 ? 576 : 1152)
+  const slot = layer === 1 ? 4 : 1
+  const size = (Math.floor(samplesPerFrame * bitrate / (8 * sampleRate * slot)) + padding) * slot
+  return { size, sampleRate, samplesPerFrame, layer }
+}
+
 export function parseAudioFrameHeader(bytes, offset, codec) {
-  return codec === 'eac3' ? parseEac3Header(bytes, offset) : parseAc3Header(bytes, offset)
+  switch (codec) {
+    case 'ac3': return parseAc3Header(bytes, offset)
+    case 'eac3': return parseEac3Header(bytes, offset)
+    case 'aac': return parseAdts(bytes, offset)
+    case 'aac-latm': {
+      if (offset + 3 > bytes.length || bytes[offset] !== 0x56 || (bytes[offset + 1] & 0xe0) !== 0xe0) return null
+      // LOAS carries the sampling configuration inside the LATM payload.
+      const size = 3 + ((bytes[offset + 1] & 31) << 8) + bytes[offset + 2]
+      return size > 3 ? { size } : null
+    }
+    default: return parseMpegAudioHeader(bytes, offset)
+  }
 }
 
 export function splitFrames(bytes, codec) {
@@ -83,14 +131,13 @@ export function splitFrames(bytes, codec) {
   const input = bytes instanceof Uint8Array
     ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     : new Uint8Array(bytes)
-  const parseHeader = codec === 'eac3' ? parseEac3Header : parseAc3Header
   const frames = []
   const skipped = []
   let offset = 0
   let skipStart = -1
 
   while (offset < input.length) {
-    const header = offset + 4 <= input.length ? parseHeader(input, offset) : null
+    const header = parseAudioFrameHeader(input, offset, codec)
     if (header && offset + header.size <= input.length) {
       if (skipStart >= 0) {
         skipped.push({ offset: skipStart, size: offset - skipStart })

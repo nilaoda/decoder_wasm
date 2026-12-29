@@ -2,7 +2,7 @@
 
 **[Live demo](https://nilaoda.github.io/decoder_wasm/demo/)** · [简体中文](README.md)
 
-Decode AVS+, AVS2, H.264, MPEG-2, AC-3 and E-AC-3, or encode AAC-LC with WebAssembly in browsers and Node.js. The repository includes prebuilt modules that load on demand and a local MPEG-TS player.
+Decode AVS+, AVS2, H.264, MPEG-2, AC-3, E-AC-3, AAC and MPEG Audio, or encode AAC-LC with WebAssembly in browsers and Node.js. The repository includes prebuilt modules that load on demand and a local MPEG-TS player.
 
 Install the player as a standalone app or use it offline in your browser once caching is complete. [Installation and updates](docs/guide.en.md#installation-and-offline-playback)
 
@@ -35,6 +35,7 @@ Codec throughput on Apple M4 with Node.js 22.21.0. Browser playback also involve
 
 ## Documentation
 
+- [Browser SDK](docs/sdk.md) · HTTP live streams, range playback, audio remuxing and TypeScript integration (Chinese)
 - [Player](docs/guide.en.md#player) · [Decoder API](docs/guide.en.md#decode-elementary-streams) · [Build and release](docs/guide.en.md#build-and-release) · [Tests and benchmarks](docs/guide.en.md#tests-and-benchmarks)
 - In Chinese · [Detailed benchmarks](docs/performance.md) · [Codec examples](docs/api.md) · [Implementation notes](docs/internals.md)
 

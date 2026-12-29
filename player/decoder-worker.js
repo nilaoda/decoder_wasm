@@ -1,3 +1,4 @@
+import { audioCodecs } from '../src/audio-frames.js'
 // One dedicated worker per selected elementary stream.
 import { loadDecoder } from '../src/decoder.js'
 
@@ -121,6 +122,7 @@ async function handleInit(msg) {
   state = null
   loaded = await loadDecoder(msg.kind, msg.options)
   state = { kind: msg.kind, singleThread: loaded.singleThread }
+  if (msg.kind === 'avs2') ensureDecoder()
   return { info: state }
 }
 
@@ -132,7 +134,7 @@ function handleFrames(msg) {
     ? activeDecoder.flush()
     : activeDecoder.decode(new Uint8Array(msg.data), msg.pts ?? 0)
   const heapBytes = loaded.module.HEAPU8.byteLength
-  if (state.kind === 'ac3' || state.kind === 'eac3') {
+  if (audioCodecs.includes(state.kind)) {
     const serialized = serializeAudioFrame(frames[0], frames[0]?.pts)
     return {
       heapBytes,
@@ -211,6 +213,9 @@ async function processMessage(msg) {
       response = handleFrames(msg)
     } else if (msg.type === 'benchmark') {
       response = handleBenchmark(msg)
+    } else if (msg.type === 'reset') {
+      closeDecoder()
+      response = {}
     } else if (msg.type === 'close') {
       closeDecoder()
       return

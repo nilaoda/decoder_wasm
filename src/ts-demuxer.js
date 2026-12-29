@@ -188,6 +188,9 @@ export class SectionAssembler {
 export class AudioFrameSplitter {
   constructor(codec, onFrame) {
     this.codec = codec
+    const dolby = codec === 'ac3' || codec === 'eac3'
+    this.syncByte = dolby ? 0x0b : (codec === 'aac-latm' ? 0x56 : 0xff)
+    this.headerBytes = dolby ? 6 : ({ aac: 7, 'aac-latm': 3 }[codec] ?? 4)
     this.onFrame = onFrame
     this.leftover = EMPTY_BYTES
     this.currentPts = null
@@ -220,22 +223,11 @@ export class AudioFrameSplitter {
 
     let offset = 0
     while (offset < bytes.length) {
-      let sync = offset
-      while (
-        sync + 1 < bytes.length
-        && !(bytes[sync] === 0x0b && bytes[sync + 1] === 0x77)
-      ) {
-        sync += 1
+      if (bytes[offset] !== this.syncByte) {
+        offset++
+        continue
       }
-      if (sync + 1 >= bytes.length) {
-        offset = bytes[bytes.length - 1] === 0x0b ? bytes.length - 1 : bytes.length
-        break
-      }
-      offset = sync
-      if (offset + 6 > bytes.length) {
-        break
-      }
-
+      if (offset + this.headerBytes > bytes.length) break
       const header = parseAudioFrameHeader(bytes, offset, this.codec)
       if (!header) {
         offset += 1
@@ -250,7 +242,9 @@ export class AudioFrameSplitter {
         pts: this.currentPts,
       })
       if (this.currentPts !== null) {
-        this.currentPts += (header.samplesPerFrame * 90000) / header.sampleRate
+        this.currentPts = header.sampleRate
+          ? this.currentPts + (header.samplesPerFrame * 90000) / header.sampleRate
+          : null
       }
       offset += header.size
 

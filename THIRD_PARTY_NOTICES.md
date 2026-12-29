@@ -18,6 +18,11 @@ Overall project license: GNU General Public License v3.0 (GPL-3.0); see `LICENSE
 - License: LGPL-2.1-or-later (built without `--enable-gpl`); license text in `LICENSES/COPYING.LGPLv2.1`
 - Built with Emscripten and linked statically into `dist/ac3_decoder.wasm.gz`
 
+The same FFmpeg n9.0.2 source and LGPL-2.1-or-later terms apply to the following standalone builds from `scripts/build-ac3.sh`:
+
+- `dist/aac_decoder.wasm.gz` uses the AAC and AAC-LATM decoders.
+- `dist/mpeg_audio_decoder.wasm.gz` uses the floating-point MP1, MP2 and MP3 decoders.
+
 ## AAC-LC encoder (FFmpeg master)
 
 - Project: https://ffmpeg.org/

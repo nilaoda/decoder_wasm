@@ -10,13 +10,14 @@
 | AVS2 | davs2-10bit，支持 SIMD、多线程和单线程回退，输出 YUV 平面与色彩元数据 |
 | MPEG-2、H.264 | 8-bit YUV420P，提供隔行和场序标记 |
 | AC-3、E-AC-3 | 从 TS 提取音频帧，解码为交错 float32 PCM |
+| AAC、MPEG Audio | AAC ADTS、LOAS/LATM 和 MP1/2/3，输出交错 float32 PCM |
 | AAC-LC 编码 | 将单声道或立体声平面 float32 PCM 编码为 ADTS |
 
 ## 统一解码接口
 
-`src/decoder.js` 按需加载 `ac3`、`eac3`、`mpeg2`、`h264`、`avs+` 或 `avs2`。每次输入一个完整的基本流（ES）访问单元，PTS 的单位是 90 kHz 时钟刻度。浏览器播放器的 Worker 也使用这个接口。
+`src/decoder.js` 按需加载 `ac3`、`eac3`、`aac`、`aac-latm`、`mpeg-audio`、`mp1`、`mp2`、`mp3`、`mpeg2`、`h264`、`avs+` 或 `avs2`。每次输入一个完整的基本流（ES）访问单元，PTS 的单位是 90 kHz 时钟刻度。浏览器播放器的 Worker 也使用这个接口。
 
-下例接收已拆帧的 AVS2 数据。`packets` 中每项包含 `data: Uint8Array` 和 `pts: number`。如果持有完整 TS 文件，可以直接使用演示播放器，或参考 [TS 解析器](../demo/ts-utils.js) 提取视频帧。
+下例接收已拆帧的 AVS2 数据。`packets` 中每项包含 `data: Uint8Array` 和 `pts: number`。如果持有完整 TS 文件，可以直接使用演示播放器，或参考 [TS 解析器](../player/ts-utils.js) 提取视频帧。
 
 ```js
 import { createDecoder } from './src/decoder.js'
@@ -38,6 +39,8 @@ export async function decodeAvs2(packets, render) {
 - 同一种编码需要多个实例时，使用 `await loadDecoder(codec, options)`，再调用返回对象的 `createDecoder()`。排空后新建实例处理下一段流。重复 `close()` 安全。
 - `DecoderError` 提供 `codec`、`operation`、`code` 和原始异常 `cause`。AVS2 可指定 `singleThread: true`，缺少共享内存或跨源隔离时自动使用单线程模块。
 - 下文的各编码专用接口适用于需要手动管理帧、使用零拷贝视图的场景。
+
+网络播放、按 PID 选轨及独立音频转码见[播放器 SDK](sdk.md)。`aac` 接收完整 ADTS 帧，`aac-latm` 接收 LOAS 帧，`mpeg-audio` 依据首帧识别 Layer。用 `splitFrames(bytes, codec)` 切分裸流。
 
 ## AC-3 / E-AC-3
 
@@ -103,7 +106,7 @@ export async function decodeMpeg2(esBytes, onFrame) {
 - 原生 WASM 解码 FFmpeg `h264`（支持 Baseline/Main/High 等 8-bit YUV420P 流；单线程）。
 - 入口：`loadH264Decoder()` / `createH264Decoder()`（`src/h264-decoder.js`）；`decoder.send(esAccessUnit, pts)` 可能因 B 帧重排返回空数组，`decoder.flush()` 排空；每帧返回 `{width, height, format: 'yuv420p', data, interlaced, topFieldFirst, repeatPict, pts}`。
 - 1920×1080i 样片输出帧 `interlaced=true`、`topFieldFirst=true`，可直接用于 50 场去隔行。
-- 在 TS 链路中由 `H264FrameSplitter`（`demo/ts-utils.js`）按 Annex B NAL 与 `first_mb_in_slice` 划分访问单元，并把 PES PTS 绑定到对应的访问单元。
+- 在 TS 链路中由 `H264FrameSplitter`（`player/ts-utils.js`）按 Annex B NAL 与 `first_mb_in_slice` 划分访问单元，并把 PES PTS 绑定到对应的访问单元。
 - 体积：wasm 解压后 702,226 B，gzip 271,108 B；构建脚本 `scripts/build-h264.sh`。
 - 注意：H.264 受专利池授权约束，本项目只在 GPL-3.0 下提供源码/二进制实现，不包含任何 H.264 专利授权。
 
@@ -198,7 +201,7 @@ export async function readAvs2Planes(esBytes, consume) {
 
 ## MPEG-TS 解复用说明
 
-`src/ts-demuxer.js` 可独立提取 AC-3 和 E-AC-3 音频。它按 PID 分开组帧，同时解码多条音轨时应为每条音轨创建独立的解码器。演示播放器还通过 `demo/ts-utils.js` 解析视频轨道。
+`src/ts-demuxer.js` 可独立提取 AC-3 和 E-AC-3 音频。它按 PID 分开组帧，同时解码多条音轨时应为每条音轨创建独立的解码器。演示播放器还通过 `player/ts-utils.js` 解析视频轨道。
 
 - 标准 188 字节 TS、PAT/PMT section 重组、PES 按 PID 重组；
 - 跨 PES 的 AC-3/E-AC-3 帧切分与 PTS 递增；

@@ -14,7 +14,7 @@ Press Space to play or pause, the arrow keys to seek five seconds, M to mute and
 
 Open the [online player](https://nilaoda.github.io/decoder_wasm/demo/) or use localhost. In Chrome or Edge, select **安装** in the toolbar or use the browser’s install action. In Safari, use **Add to Dock** on macOS or **Add to Home Screen** on iOS and iPadOS.
 
-Check **运行环境** for **离线资源已就绪** before going offline. The browser caches the player and all seven compressed WASM modules. Local media, file names and playback history stay out of the cache. If the browser clears site data, open the player online again.
+Check **运行环境** for **离线资源已就绪** before going offline. The browser caches the player and all nine compressed WASM modules. Local media, file names and playback history stay out of the cache. If the browser clears site data, open the player online again.
 
 Updates download in the background. When **新版本已就绪** appears, finish playback and close other player windows before selecting **立即更新** to reload. Closing all windows also lets the waiting update activate.
 
@@ -27,6 +27,7 @@ Keep `src/` and `dist/` side by side. The examples use paths relative to the pro
 | AC-3 and E-AC-3 | FFmpeg eac3 | Interleaved float32 PCM |
 | MPEG-2, H.264 and AVS+ | FFmpeg mpeg2video, h264 and cavs | 8-bit planar YUV420 |
 | AVS2 | davs2-10bit with WASM SIMD, threaded and single-thread variants | Three YUV planes, timestamps and color metadata |
+| AAC (ADTS or LOAS/LATM) and MPEG audio | FFmpeg aac, aac_latm and MP1/2/3 float decoders | Interleaved float32 PCM |
 | AAC-LC encoding | FFmpeg aac | ADTS, one or two channels |
 
 Import the shared decoder API from `src/decoder.js`. Each call accepts a complete elementary stream access unit and a timestamp in 90 kHz ticks. Both `decode()` and `flush()` return arrays. The frames own their buffers and remain usable after the next call or `close()`.
@@ -48,7 +49,7 @@ export async function decodeVideo(bytes, onFrame) {
 }
 ```
 
-Supported names include `ac3`, `eac3`, `mpeg2`, `h264`, `avs+` and `avs2`. For AVS2, pass `{ threads: 4 }` or `{ singleThread: true, skipNonReferenceFrames: 'auto' }`. Single-thread frame skipping processes every picture header to keep reference-buffer updates in sync and skips pixel reconstruction for disposable pictures. Use `loadDecoder(codec, options)` to share one module among multiple handles. Create a new handle after flushing. A `DecoderError` carries the codec, operation, code and original cause.
+Supported names include `ac3`, `eac3`, `aac`, `aac-latm`, `mpeg-audio`, `mp1`, `mp2`, `mp3`, `mpeg2`, `h264`, `avs+` and `avs2`. For AVS2, pass `{ threads: 4 }` or `{ singleThread: true, skipNonReferenceFrames: 'auto' }`. Single-thread frame skipping processes every picture header to keep reference-buffer updates in sync and skips pixel reconstruction for disposable pictures. Use `loadDecoder(codec, options)` to share one module among multiple handles. Create a new handle after flushing. A `DecoderError` carries the codec, operation, code and original cause.
 
 The individual codec APIs also expose lower-level controls. AC-3 PCM views are borrowed until the next decode or heap growth. With the low-level AVS2 API call `release()` after processing each frame. Use `copyFrames: true` to keep plane data. See the [codec examples in Chinese](api.md) for the AAC encoder, MPEG-TS demuxer and individual APIs. The demuxer expects 188-byte transport packets and clear streams.
 
@@ -66,7 +67,7 @@ npm run setup
 npm run build
 ```
 
-The setup script fetches pinned FFmpeg, davs2 and AVS2 patches. A [local cavs patch](../patches/ffmpeg-cavs-field-padding.patch) accepts zero padding before the expected second-field slice of interlaced AVS+ broadcasts. Run `npm run release` for a clean build and source archive in the working directory. The archive includes all seven compiled modules, the corresponding FFmpeg and patched davs2 sources, build scripts, tests, demo, license texts and notices. To rebuild from an extracted release with the SDK active, run `DECODER_WASM_WORK="$PWD/sources" npm run build` from its root. The developer SDK is installed separately. Attach this archive to the matching GitHub Release so users can obtain the exact codec sources alongside the binaries.
+The setup script fetches pinned FFmpeg, davs2 and AVS2 patches. A [local cavs patch](../patches/ffmpeg-cavs-field-padding.patch) accepts zero padding before the expected second-field slice of interlaced AVS+ broadcasts. Run `npm run release` for a clean build and source archive in the working directory. The archive includes all nine compiled modules, the corresponding FFmpeg and patched davs2 sources, build scripts, tests, demo, license texts and notices. To rebuild from an extracted release with the SDK active, run `DECODER_WASM_WORK="$PWD/sources" npm run build` from its root. The developer SDK is installed separately. Attach this archive to the matching GitHub Release so users can obtain the exact codec sources alongside the binaries.
 
 ## Tests and benchmarks
 
