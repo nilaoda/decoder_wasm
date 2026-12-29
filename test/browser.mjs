@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
 
-test('WASM playback renders video, seeks, stops and releases its workers', { timeout: 45000 }, async (t) => {
+test('Offline WASM playback renders video, seeks, stops and releases its workers', { timeout: 45000 }, async (t) => {
   const ts = execFileSync(process.env.FFMPEG_BIN || 'ffmpeg', [
     '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=25',
     '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
@@ -35,6 +35,15 @@ test('WASM playback renders video, seeks, stops and releases its workers', { tim
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(url)
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+  await page.context().setOffline(true)
+  await page.reload()
+  assert.equal(await page.evaluate(() => crossOriginIsolated), true)
+  const modules = await page.evaluate(async () => {
+    const cache = await caches.open((await caches.keys())[0])
+    return (await cache.keys()).filter(request => request.url.endsWith('.wasm.gz')).length
+  })
+  assert.equal(modules, 7)
   await page.setInputFiles('#fileInput', { name: 'test.ts', mimeType: 'video/mp2t', buffer: ts })
   await page.selectOption('#engineSelect', 'wasm')
   await page.click('#btnPlay')

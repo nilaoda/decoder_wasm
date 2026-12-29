@@ -1,10 +1,12 @@
 # decoder_wasm
 
-[English](README.en.md)
+**[在线体验](https://nilaoda.github.io/decoder_wasm/demo/)** · [English](README.en.md)
 
 在浏览器和 Node.js 中使用 WebAssembly 解码 AVS+、AVS2、H.264、MPEG-2、AC-3 和 E-AC-3，并编码 AAC-LC。仓库提供按需加载的预编译模块和本地 MPEG-TS 播放器。
 
-## 快速开始
+播放器支持安装为独立应用。等「运行环境」显示「离线资源已就绪」即可断网播放。[安装与更新](docs/player.md#安装与离线使用)
+
+## 本地运行
 
 安装 Node.js 22 或更高版本后，在项目根目录启动播放器。
 

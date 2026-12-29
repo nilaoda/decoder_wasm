@@ -4,8 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#191b1f">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-192.png">
   <title>decoder_wasm · MPEG-TS 播放器</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="./favicon.svg">
   <link rel="stylesheet" href="./demo.css">
   <script src="./coi-serviceworker.js"></script>
   <script src="./vendor/mpegts.js"></script>
@@ -15,7 +18,7 @@
   <header>
     <div class="shell topbar">
       <h1>
-        <svg viewBox="0 0 36 32" aria-hidden="true"><path d="M1 4Q1 1 4 3L22 15Q23.5 16 22 17L4 29Q1 31 1 28Z M14 2L34 15Q35.5 16 34 17L14 30V24L26 16L14 8Z"/></svg>
+        <img src="./favicon.svg" alt="">
         decoder<span>_</span>wasm
       </h1>
       <nav aria-label="工作区">
@@ -25,6 +28,7 @@
       <div class="tools">
         <button id="runtime" popovertarget="capabilityChips"><span class="dot"></span><span id="runtimeLabel">运行环境</span><i data-icon="down"></i></button>
         <div id="capabilityChips" popover></div>
+        <button id="installApp" title="安装 Decoder WASM" aria-label="安装 Decoder WASM" hidden><i data-icon="install"></i>安装</button>
         <button popovertarget="keys" title="键盘快捷键" aria-label="键盘快捷键"><i data-icon="keyboard"></i></button>
         <div id="keys" popover>
           <strong>键盘快捷键</strong>
@@ -43,6 +47,10 @@
     </div>
   </header>
   <main class="shell">
+    <div id="appNotice" role="status" hidden>
+      <span id="appMessage"></span>
+      <button id="updateApp"></button>
+    </div>
     <input id="fileInput" type="file" accept=".ts,.m2ts,.mts,video/mp2t" hidden>
     <div id="envWarning" role="alert" hidden></div>
     <div id="fileMeta" hidden>

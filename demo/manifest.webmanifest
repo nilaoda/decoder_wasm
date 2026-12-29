@@ -1,0 +1,17 @@
+{
+  "id": "./",
+  "name": "Decoder WASM",
+  "short_name": "Decoder",
+  "description": "在本地播放 MPEG-TS 文件，支持 AVS+、AVS2、H.264 和 MPEG-2。",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#101114",
+  "theme_color": "#191b1f",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

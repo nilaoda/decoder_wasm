@@ -38,7 +38,7 @@ cp patches/davs2-wasm.patch patches/davs2-single.patch patches/ffmpeg-cavs-field
 cp package.json package-lock.json "$stage/"
 mkdir -p "$stage/docs" "$stage/demo/vendor" "$stage/test" "$stage/LICENSES"
 cp docs/*.md "$stage/docs/"
-cp demo/*.{js,html,css} "$stage/demo/"
+cp demo/*.{js,html,css} demo/favicon.svg demo/manifest.webmanifest demo/icon-{192,512}.png "$stage/demo/"
 cp demo/vendor/{mpegts.js,README.md,LICENSE-mpegts.txt} "$stage/demo/vendor/"
 cp test/*.mjs "$stage/test/"
 cp LICENSES/COPYING.* "$stage/LICENSES/"

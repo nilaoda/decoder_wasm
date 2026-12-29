@@ -10,6 +10,14 @@ The WASM player renders video with WebGL2 and schedules PCM using Web Audio. The
 
 Press Space to play or pause, the arrow keys to seek five seconds, M to mute and F to toggle fullscreen. The inspector shows track metadata and decoder settings. The performance tab stops playback and runs isolated benchmarks, including a thread comparison for AVS2 on supported devices.
 
+## Installation and offline playback
+
+Open the [online player](https://nilaoda.github.io/decoder_wasm/demo/) or use localhost. In Chrome or Edge, select **安装** in the toolbar or use the browser’s install action. In Safari, use **Add to Dock** on macOS or **Add to Home Screen** on iOS and iPadOS.
+
+Check **运行环境** for **离线资源已就绪** before going offline. The browser caches the player and all seven compressed WASM modules. Local media, file names and playback history stay out of the cache. If the browser clears site data, open the player online again.
+
+Updates download in the background. When **新版本已就绪** appears, finish playback and close other player windows before selecting **立即更新** to reload. Closing all windows also lets the waiting update activate.
+
 ## Decode elementary streams
 
 Keep `src/` and `dist/` side by side. The examples use paths relative to the project root.

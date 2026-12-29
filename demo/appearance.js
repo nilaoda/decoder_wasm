@@ -1,4 +1,5 @@
 const paths = {
+  install: 'M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4',
   screen: 'M4 4h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM9 21h6M10 8l5 3-5 3Z',
   bars: 'M3 3v18h18M8 16v-5m5 5V5m5 11V8',
   down: 'm6 9 6 6 6-6',

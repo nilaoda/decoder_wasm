@@ -16,6 +16,16 @@ npm run demo
 - 空格播放或暂停，左右方向键跳转 5 秒，`M` 静音，`F` 切换全屏。浏览器支持时，mpegts.js 视频可开启画中画。
 - 「实时性能」按 Worker 的解码和帧整理耗时估算 WASM 视频吞吐，渲染速度按最近约 2 秒的实际帧数或场数计算。WASM 模式统计 WebGL 绘制次数，MSE 模式通过 `requestVideoFrameCallback` 统计提交给浏览器合成器的帧数。浏览器缺少该接口时，MSE 模式隐藏渲染速度，保留丢帧数。切换到「性能测试」会停止播放，可测试当前轨道、对比 AVS2 不同线程数的完整解码速度并复制结果。
 
+## 安装与离线使用
+
+1. 在支持 Service Worker 的浏览器中打开[在线播放器](https://nilaoda.github.io/decoder_wasm/demo/)，也可以通过 `localhost` 运行。
+2. 在 Chrome 或 Edge 中点击右上角的「安装」或地址栏的安装图标。macOS Safari 使用「文件 → 添加到程序坞」，iPhone 和 iPad 使用「分享 → 添加到主屏幕」。
+3. 打开右上角「运行环境」，看到「离线资源已就绪」后，即可断网重新打开播放器。安装后从应用图标启动会使用独立窗口。
+
+浏览器首次联网时在后台缓存页面、脚本、图标和七个 WASM 模块。离线缓存仅包含播放器资源。媒体文件、文件名和播放记录都不会写入缓存。清除站点数据或浏览器回收缓存后，需要重新联网打开一次。
+
+播放器会在打开、恢复联网和长时间运行时检查更新。下载完成后会显示「新版本已就绪」。请在播放结束后点击「立即更新」，页面会刷新。如有多个播放器窗口，请先关闭其他窗口。也可以关闭所有窗口，下次启动时使用已下载的版本。
+
 ## 播放引擎与音画同步
 
 - **拖入本地 MPEG-TS 文件播放**，全程在浏览器本地读取，不上传文件；全屏时隐藏工具栏/信息栏/提示和统计浮层，画面铺满，在底部显示悬浮播放控件和进度条（静止约 2.6 秒自动隐藏，移动鼠标或悬停控制条时显示，支持「退出全屏」按钮、双击画面或 Esc 退出）；
@@ -25,7 +35,7 @@ npm run demo
 - **AVS2 单线程/跳帧控制**：「解码设置」中的「AVS2 线程」选择 1 时使用无 pthread 的 `avs2_single_decoder`，此时「单线程模式」可选 自动 / 跳帧 / 完整（localhost/HTTPS 跨源隔离下也可直接测试单线程路径）；线程数大于 1 时使用 `avs2_decoder` 多线程模块，「单线程模式」禁用且不提供跳帧（参考帧串行依赖，多线程跳帧无加速）。缺少 `SharedArrayBuffer` 或跨源隔离时线程选择禁用并强制使用单线程，「单线程模式」仍可选。自动=单线程并仅对 4K≥45fps 流自动跳帧；跳帧=单线程仅解码参考帧；完整=单线程完整解码全部帧（4K50 单线程会掉帧）。信息栏和状态栏显示「单线程·跳帧」「单线程·完整」等，Network 中只加载实际使用的 `avs2_single_decoder.*` 或 `avs2_decoder.*`。
 - **纯解码性能测试**：从 TS 中提取指定数量的视频访问单元（H.264/AVS+/AVS2/MPEG-2）或 AC-3/E-AC-3 帧，在 Worker 内仅统计 WASM 解码耗时，展示帧数、fps / 音频时长、相对实时倍率、分辨率/位深、采样率/声道和 WASM 堆内存（不含模块加载、TS 解复用与渲染）；
 - **轨道列表与选择**：解析 PAT/PMT，列出节目号、PID、类型、编码与 stream_type，可手动选择视频轨/音频轨以及 WASM 模式（自动识别 / AVS+ 视频 / AVS2 视频 / MPEG-2 视频 / H.264 视频 / 仅音频）。
-- **按需加载**：演示页初始打开及文件探测阶段不会加载任何 WASM 模块；开始播放或性能测试时，Worker 才根据所选编码动态 `import()` 对应解码器 JS，并只下载、解压该解码器的 `.wasm.gz`（例如 AVS2 + AC-3 只加载 avs2/ac3 两个模块）。
+- **按需加载**：离线缓存保存压缩文件。开始播放或测试时，Worker 才会解压并实例化所选轨道需要的模块。
 - **音画同步**：AVS+、AVS2、MPEG-2、H.264 软解路径均使用解码器输出帧的真实 PTS 作为视频时间轴，以首个可解码画面为时间锚点并跳过更早的音频前导；重复/回退的 PTS 按递增 1 tick 处理并在下一个有效 PTS 重新对齐，缺失 PTS 时回退到首输入 PTS + 固定帧长合成；音频调度会按 `AudioContext` 输出延迟补偿。mpegts.js + AC-3/E-AC-3 路径通过重封装为 AAC 交给浏览器 MSE 原生同步（AAC 编码器 1 帧预填充延迟已在 PES 时间戳中扣除）；回退的 WebAudio 混合模式以首个视频 PES DTS 为共同时间轴原点，并用 `requestVideoFrameCallback` 对齐浏览器实际呈现帧时刻；演示页工具栏“音频偏移 ms”（正数使音频更早、负数更晚）用于回退混合模式与 WASM 视频播放的手动补偿。
 
 ## 去隔行与 50 场渲染
@@ -49,4 +59,5 @@ npm run demo
 - 使用前在仓库 **Settings → Pages → Build and deployment** 选择 **GitHub Actions** 作为 Source。
 - 站点地址：`https://<user>.github.io/<repo>/demo/`（若使用自定义域名则为 `https://<domain>/demo/`）。
 - **关于跨源隔离**：GitHub Pages 不支持自定义 COOP/COEP 响应头，演示页会在静态托管环境下注册根作用域 Service Worker（`coi-sw.js`），为同源响应补上 `Cross-Origin-Opener-Policy: same-origin` / `Cross-Origin-Embedder-Policy: require-corp` 并自动刷新一次，使 AVS2 pthread 可以使用 `SharedArrayBuffer`。首次打开可能看到“正在通过 Service Worker 启用跨源隔离”的提示并自动刷新；需要浏览器支持 Service Worker 和 `DecompressionStream`（用于解压 `.wasm.gz`）。若浏览器支持 `DecompressionStream` 但不支持或禁用了 Service Worker，MPEG-2 / AVS+ / AC-3 与 mpegts.js 仍可用，仅 AVS2 多线程不可用；若缺少 `DecompressionStream`，则所有 WASM 解码器都无法加载；可在构建时保留未压缩 `.wasm` 并调整加载方式。
+- Pages 工作流使用提交 SHA 区分缓存版本，本地服务根据资源内容生成版本。自行部署静态文件时，请在每次更新资源时同步修改 `coi-sw.js` 中的 `revision`。
 - 如果仓库默认分支不是 `main`，请相应修改 workflow 的 `branches` 触发条件。

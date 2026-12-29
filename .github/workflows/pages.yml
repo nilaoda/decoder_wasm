@@ -37,7 +37,7 @@ jobs:
           for name in ac3_decoder mpeg2_decoder h264_decoder avs_plus_decoder avs2_decoder avs2_single_decoder aac_encoder; do
             cp "dist/$name.js" "dist/$name.wasm.gz" _site/dist/
           done
-          cp coi-sw.js _site/coi-sw.js
+          sed "s/^const revision = .*/const revision = '$GITHUB_SHA'/" coi-sw.js > _site/coi-sw.js
           cp README.md README.en.md THIRD_PARTY_NOTICES.md LICENSE _site/
           cp -R LICENSES _site/LICENSES
           cp -R docs _site/docs
@@ -49,7 +49,7 @@ jobs:
           <html lang="zh-CN">
           <head>
             <meta charset="utf-8">
-            <link rel="icon" href="data:,">
+            <link rel="icon" type="image/svg+xml" sizes="any" href="./demo/favicon.svg">
             <meta http-equiv="refresh" content="0; url=./demo/">
             <title>decoder_wasm demo</title>
           </head>

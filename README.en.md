@@ -1,10 +1,12 @@
 # decoder_wasm
 
-[简体中文](README.md)
+**[Live demo](https://nilaoda.github.io/decoder_wasm/demo/)** · [简体中文](README.md)
 
 Decode AVS+, AVS2, H.264, MPEG-2, AC-3 and E-AC-3, or encode AAC-LC with WebAssembly in browsers and Node.js. The repository includes prebuilt modules that load on demand and a local MPEG-TS player.
 
-## Quick start
+Install the player as a standalone app or use it offline in your browser once caching is complete. [Installation and updates](docs/guide.en.md#installation-and-offline-playback)
+
+## Run locally
 
 With Node.js 22 or later, run this command from the project root.
 

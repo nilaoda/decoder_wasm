@@ -1,81 +1,172 @@
-// Registers coi-sw.js at the site root (one level above demo/) on static hosts
-// such as GitHub Pages that cannot configure COOP/COEP response headers, then
-// reloads once so the page becomes crossOriginIsolated and SharedArrayBuffer/AVS2 pthreads work.
+// Capture the browser's install prompt before the player finishes loading.
 (function () {
-  window.__coiPending = false
+  const workers = navigator.serviceWorker
+  const standalone = matchMedia('(display-mode: standalone)')
+  const scope = new URL('../', document.baseURI)
+  const workerUrl = new URL('coi-sw.js', scope).href
+  const reloadKey = 'decoder-wasm-coi:' + scope.pathname
+  let prompt = null
+  let waiting = null
+  let applying = false
+
+  window.__coiPending = Boolean(workers && !window.crossOriginIsolated)
   window.__coiFailed = false
 
-  if (window.crossOriginIsolated === true) {
-    try {
-      sessionStorage.removeItem('decoder-wasm-coi-reloaded')
-    } catch {
-      // sessionStorage may be unavailable in restrictive browsing modes
-    }
-    return
-  }
-  if (!('serviceWorker' in navigator)) {
-    window.__coiFailed = true
-    return
+  function showInstallButton() {
+    const button = document.getElementById('installApp')
+    if (button) button.hidden = !prompt || standalone.matches || navigator.standalone === true
   }
 
-  window.__coiPending = true
-  const swUrl = new URL('../coi-sw.js', document.baseURI).href
-  const scope = new URL('../', document.baseURI).pathname
-
-  const reloadOnce = () => {
-    if (window.crossOriginIsolated) {
-      return false
-    }
-    if (sessionStorage.getItem('decoder-wasm-coi-reloaded') === '1') {
-      window.__coiFailed = true
-      window.__coiPending = false
-      return false
-    }
-    sessionStorage.setItem('decoder-wasm-coi-reloaded', '1')
-    window.location.reload()
-    return true
-  }
-
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!window.crossOriginIsolated) {
-      reloadOnce()
-    }
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault()
+    prompt = event
+    showInstallButton()
   })
+  window.addEventListener('appinstalled', () => {
+    prompt = null
+    showInstallButton()
+  })
+  standalone.addEventListener('change', showInstallButton)
 
-  const register = async () => {
-    try {
-      const registration = await navigator.serviceWorker.register(swUrl, { scope })
-      await navigator.serviceWorker.ready
-      if (window.crossOriginIsolated) {
+  window.addEventListener('load', async () => {
+    const install = document.getElementById('installApp')
+    const notice = document.getElementById('appNotice')
+    const message = document.getElementById('appMessage')
+    const update = document.getElementById('updateApp')
+    const offline = document.createElement('span')
+    document.getElementById('capabilityChips').append(offline)
+
+    function status(text, ready = false) {
+      offline.className = ready ? 'chip ok' : 'chip warn'
+      offline.textContent = text
+    }
+
+    function notify(text, action) {
+      message.textContent = text
+      update.textContent = action
+      notice.hidden = false
+      update.disabled = false
+    }
+
+    install.onclick = async () => {
+      const request = prompt
+      prompt = null
+      showInstallButton()
+      if (!request) return
+      try {
+        await request.prompt()
+      } catch (error) {
+        console.warn('Install prompt unavailable:', error)
+      }
+    }
+    showInstallButton()
+    if (!workers) {
+      status('离线使用不可用')
+      return
+    }
+
+    function unavailable() {
+      window.__coiPending = false
+      window.__coiFailed = true
+      status('离线缓存失败，请联网刷新')
+      if (!window.crossOriginIsolated) {
+        const warning = document.getElementById('envWarning')
+        warning.textContent = '离线缓存失败，请联网刷新以启用 AVS2 多线程。'
+        warning.hidden = false
+      }
+    }
+
+    function showUpdate(worker) {
+      waiting = worker
+      notify('新版本已就绪', '立即更新')
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'redundant' && waiting === worker) {
+          waiting = null
+          notice.hidden = true
+        }
+      })
+    }
+
+    update.onclick = () => {
+      if (!waiting) {
+        location.reload()
         return
       }
-      if (navigator.serviceWorker.controller) {
-        window.setTimeout(() => {
-          if (!window.crossOriginIsolated) reloadOnce()
-        }, 300)
-      } else {
-        window.setTimeout(() => {
-          if (!window.crossOriginIsolated && navigator.serviceWorker.controller) {
-            reloadOnce()
-          } else if (!window.crossOriginIsolated) {
-            window.__coiFailed = true
-            window.__coiPending = false
-          }
-        }, 1500)
-      }
-      void registration
-    } catch (error) {
-      window.__coiFailed = true
-      window.__coiPending = false
-      console.warn('COI service worker registration failed:', error)
+      applying = true
+      update.disabled = true
+      waiting.postMessage('apply-update')
     }
-  }
-
-  if (document.readyState === 'complete') {
-    void register()
-  } else {
-    window.addEventListener('load', () => {
-      void register()
+    workers.addEventListener('message', event => {
+      if (event.source === workers.controller && event.data === 'offline-ready') {
+        status('离线资源已就绪', true)
+      }
+      if (event.source === workers.controller && event.data === 'offline-missing') {
+        status('离线资源不完整')
+      }
+      if (event.data === 'other-windows-open') {
+        applying = false
+        notify('请先关闭其他播放器窗口', '重试更新')
+      }
     })
-  }
+
+    function controlled() {
+      if (workers.controller?.scriptURL !== workerUrl) return
+      workers.controller.postMessage('offline-status')
+      if (applying) {
+        location.reload()
+        return
+      }
+      if (window.crossOriginIsolated) {
+        try {
+          sessionStorage.removeItem(reloadKey)
+        } catch {
+          // Storage may be disabled.
+        }
+        return
+      }
+      // Only the first visit on a host without COOP/COEP needs a reload.
+      if (!document.getElementById('fileMeta').hidden) {
+        notify('刷新后可启用 AVS2 多线程', '刷新页面')
+        return
+      }
+      try {
+        if (sessionStorage.getItem(reloadKey)) return
+        sessionStorage.setItem(reloadKey, '1')
+        location.reload()
+      } catch {
+        notify('刷新后可启用 AVS2 多线程', '刷新页面')
+      }
+    }
+
+    workers.addEventListener('controllerchange', controlled)
+    status('正在缓存离线资源…')
+    try {
+      const registration = await workers.register(workerUrl, {
+        scope: scope.pathname,
+        updateViaCache: 'none',
+      })
+      if (workers.controller) controlled()
+      if (registration.waiting) showUpdate(registration.waiting)
+
+      let installing = null
+      function watchInstall() {
+        const worker = registration.installing
+        if (!worker || worker === installing) return
+        installing = worker
+        worker.addEventListener('statechange', () => {
+          if (worker.state === 'installed' && registration.active) showUpdate(worker)
+          if (worker.state === 'redundant' && !registration.active) unavailable()
+        })
+      }
+      registration.addEventListener('updatefound', watchInstall)
+      watchInstall()
+      // Browsers also check on navigation. Recheck long-lived installed windows.
+      const check = () => registration.update().catch(() => {})
+      window.addEventListener('online', check)
+      setInterval(check, 60 * 60 * 1000)
+    } catch (error) {
+      unavailable()
+      console.warn('Service worker registration failed:', error)
+    }
+  })
 })()

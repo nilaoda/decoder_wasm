@@ -30,10 +30,11 @@ src/
   avs2-frames.js       AVS2 ES 访问单元切分
   avs2-refresh.js      Emscripten JS library：刷新 pthread 共享内存视图
 dist/                  预构建的 *.js / *.wasm.gz
-coi-sw.js              Service Worker：静态托管时注入 COOP/COEP 隔离头
+coi-sw.js              Service Worker：跨源隔离、离线资源与版本更新
 demo/
   index.html            拖放 TS 文件播放 + 纯解码性能测试演示页
-  coi-serviceworker.js  在 GitHub Pages 等静态托管上注册 coi-sw.js 并自动刷新启用跨源隔离
+  coi-serviceworker.js  注册 Service Worker，处理安装、离线状态和更新提示
+  manifest.webmanifest  应用名称、图标、启动地址与独立窗口配置
   demo.js               播放控制与轨道选择
   demo-ui.js / demo.css 界面渲染、文件选择与样式
   appearance.js         主题与拖放区波形

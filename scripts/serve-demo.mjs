@@ -3,6 +3,7 @@
 // Sends COOP/COEP headers so SharedArrayBuffer works for AVS2 pthreads.
 
 import http from 'node:http'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,6 +17,7 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.wasm': 'application/wasm',
   '.gz': 'application/gzip',
@@ -44,6 +46,23 @@ function securityHeaders() {
     'Cross-Origin-Resource-Policy': 'same-origin',
     'Cache-Control': 'no-store',
   }
+}
+
+// Pages uses the deployment commit. Locally, refresh the worker when any
+// player asset changes, including rebuilt WASM files.
+async function localWorker(filePath) {
+  const source = await fs.promises.readFile(filePath, 'utf8')
+  const hash = createHash('sha256').update(source)
+  for (const dir of ['demo', 'demo/vendor', 'src', 'dist']) {
+    const folder = path.join(ROOT, dir)
+    const files = await fs.promises.readdir(folder, { withFileTypes: true })
+    for (const file of files) {
+      if (file.isFile() && /\.(js|css|html|webmanifest|svg|png|wasm\.gz)$/.test(file.name)) {
+        hash.update(file.name).update(await fs.promises.readFile(path.join(folder, file.name)))
+      }
+    }
+  }
+  return source.replace(/^const revision = .*/m, `const revision = '${hash.digest('hex')}'`)
 }
 
 async function statFile(filePath) {
@@ -93,6 +112,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (!stats?.isFile()) {
       sendText(res, 404, `Not Found: ${pathname}`)
+      return
+    }
+
+    if (filePath === path.join(ROOT, 'coi-sw.js')) {
+      const worker = await localWorker(filePath)
+      res.writeHead(200, { 'Content-Type': MIME_TYPES['.js'], ...securityHeaders() })
+      res.end(worker)
       return
     }
 

@@ -56,7 +56,7 @@ header { background: var(--surface); border-bottom: 1px solid var(--line); }
 }
 .topbar { height: 68px; gap: clamp(32px, 5vw, 88px); }
 h1 { font-size: 21px; letter-spacing: -.85px; font-weight: 700; }
-h1 svg { fill: var(--action); width: 32px; margin-right: 10px; }
+h1 img { width: 32px; aspect-ratio: 1; margin-right: 10px; }
 h1 span { color: var(--action); }
 nav, .tabs { height: 100%; gap: 32px; }
 nav button, .tabs button { height: 100%; color: var(--muted); font-weight: 550; position: relative; }
@@ -74,6 +74,19 @@ nav [aria-pressed=true]::after, .tabs [aria-pressed=true]::after {
 .tools { margin-left: auto; gap: 10px; color: var(--soft); }
 .tools > button { height: 36px; min-width: 36px; border-radius: 6px; font-size: 16px; }
 .tools > button:hover { background: var(--control); }
+#installApp { padding: 0 10px; font-size: 13px; color: var(--accent); }
+#appNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+  padding: 6px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+}
+#updateApp { padding: 8px; color: var(--accent); }
 #runtime { font-size: 12px; padding: 0 10px; }
 .dot, .chip::before, #playbackStatus::before {
   content: "";
@@ -363,6 +376,8 @@ input[type=checkbox] { accent-color: var(--action); }
   .shell { width: min(94%,760px); }
   .topbar { gap: 20px; }
   #runtimeLabel, #runtime i { display: none; }
+  #installApp { padding: 0; font-size: 0; gap: 0; }
+  #installApp i { font-size: 16px; }
   .tools { gap: 3px; }
   nav { gap: 20px; }
   .settings, .track-pickers { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px 20px; }
@@ -373,7 +388,7 @@ input[type=checkbox] { accent-color: var(--action); }
 @media (max-width: 630px) {
   .topbar { flex-wrap: wrap; height: auto; gap: 0; padding-top: 8px; }
   h1 { font-size: 18px; }
-  h1 svg { width: 26px; }
+  h1 img { width: 26px; }
   nav { order: 3; height: 43px; width: 100%; justify-content: space-around; }
   nav button { flex: 1; }
   [popover] { top: 45px; }
@@ -407,6 +422,8 @@ input[type=checkbox] { accent-color: var(--action); }
   footer { justify-content: center; }
 }
 @media (max-width: 365px) {
+  .tools > button { min-width: 31px; }
+  #runtime { padding: 0; }
   #volume { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
