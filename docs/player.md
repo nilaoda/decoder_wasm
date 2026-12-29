@@ -1,0 +1,52 @@
+# 浏览器播放器
+
+[返回首页](../README.md)
+
+安装 Node.js 22 或更高版本。克隆仓库或解压发布包后，在项目根目录运行：
+
+```bash
+npm run demo
+```
+
+打开 [本地播放器](http://localhost:4173/demo/)，拖入自己的 188 字节包长 MPEG-TS 文件，选择音视频轨道并点击播放按钮。文件在浏览器本地读取。端口被占用时可运行 `PORT=4174 npm run demo`。
+
+使用 `npm run demo` 打开播放器后，可按节目选择音视频轨道。播放 AVS+、AVS2 或 MPEG-2 时选择 WASM，播放 HEVC 时选择 mpegts.js。H.264 可以切换两种引擎。使用 AAC 音轨时请选择 mpegts.js。
+
+- 在「解码设置」选择引擎和轨道，在「媒体信息」查看文件参数和全部轨道。解码后会显示分辨率、位深、音频采样率等可用信息。
+- 空格播放或暂停，左右方向键跳转 5 秒，`M` 静音，`F` 切换全屏。浏览器支持时，mpegts.js 视频可开启画中画。
+- 「实时性能」按 Worker 的解码和帧整理耗时估算 WASM 视频吞吐，渲染速度按最近约 2 秒的实际帧数或场数计算。WASM 模式统计 WebGL 绘制次数，MSE 模式通过 `requestVideoFrameCallback` 统计提交给浏览器合成器的帧数。浏览器缺少该接口时，MSE 模式隐藏渲染速度，保留丢帧数。切换到「性能测试」会停止播放，可测试当前轨道、对比 AVS2 不同线程数的完整解码速度并复制结果。
+
+## 播放引擎与音画同步
+
+- **拖入本地 MPEG-TS 文件播放**，全程在浏览器本地读取，不上传文件；全屏时隐藏工具栏/信息栏/提示和统计浮层，画面铺满，在底部显示悬浮播放控件和进度条（静止约 2.6 秒自动隐藏，移动鼠标或悬停控制条时显示，支持「退出全屏」按钮、双击画面或 Esc 退出）；
+- **mpegts.js 通用播放**：内置带补丁的 mpegts.js 1.8.2（包含 DVB AC-3/E-AC-3 描述符识别、`hasAudio:false` 视频静音回退、Worker 正则修复等必要补丁），使用自定义 loader 直接从本地 `File` 分片读取，用于 H.265/HEVC 等浏览器 MSE 支持的 TS 以及 H.264 的硬解对比。所选音轨为 AC-3/E-AC-3 时优先走**流式转码重封装**：WASM 解码音频并下混为立体声 → WASM AAC-LC 编码器（FFmpeg master NMR 算法，默认 192 kbps）生成 ADTS 帧 → 与原始视频 TS 包实时重封装成新的内存 MPEG-TS（重写 PAT/PMT，按原音频 PTS 并扣除 1 帧编码器预填充写入 AAC PES）→ 喂给 mpegts.js，让视频和 AAC 在同一 MSE 管线中由浏览器原生同步；支持缓冲满暂停后从映射位置继续转码。该路径不依赖 WebCodecs，纯局域网 HTTP 也能工作；仅当浏览器无法加载 WASM 编码器模块时回退到原来的 WebAudio 混合方案（通过 `requestVideoFrameCallback` + 音频输出延迟补偿同步，「解码设置」中的「音频偏移」可手动补偿蓝牙/HDMI 等设备延迟）；
+- **WASM 解码播放**：针对 H.264/AVS+/AVS2/MPEG-2 视频 + AC-3/E-AC-3 音频，页面内实现流式 TS 取轨/拆帧（PES 重组、H.264 Annex B NAL/AVS+/AVS2/MPEG-2 访问单元切分、AC-3/E-AC-3 帧切分）、Web Worker 中的 WASM 解码、WebGL2 YUV420P（8/10-bit）渲染与 WebAudio 时钟同步（含输出延迟补偿与手动偏移），支持暂停/继续/停止，可调 AVS2 线程数；H.264 在所选音频为 AC-3/E-AC-3 或无声时默认走 WASM 软解，H.264 + AAC 默认保留 mpegts.js 以提供 AAC 音频，也可手动切换；视频为其他编码时仍可选择「仅音频」模式播放 AC-3/E-AC-3；
+- **时长与 seek**：文件探测后解析首个/最后一个 PCR 计算 TS 时长（无 PCR 时回退首尾视频 PES PTS），播放器下方显示进度条与当前/总时长。拖动进度条时按字节比例定位视频关键帧（H.264 IDR、HEVC IRAP、MPEG-2 I 帧、AVS 序列头），从关键帧处重新开始解码/播放：WASM 路径跳解码到请求时间，mpegts/重封装路径从最近关键帧重启；跳转期间保留上一帧，直到新画面就绪。暂停时跳转会显示新画面并保持暂停。
+- **AVS2 单线程/跳帧控制**：「解码设置」中的「AVS2 线程」选择 1 时使用无 pthread 的 `avs2_single_decoder`，此时「单线程模式」可选 自动 / 跳帧 / 完整（localhost/HTTPS 跨源隔离下也可直接测试单线程路径）；线程数大于 1 时使用 `avs2_decoder` 多线程模块，「单线程模式」禁用且不提供跳帧（参考帧串行依赖，多线程跳帧无加速）。缺少 `SharedArrayBuffer` 或跨源隔离时线程选择禁用并强制使用单线程，「单线程模式」仍可选。自动=单线程并仅对 4K≥45fps 流自动跳帧；跳帧=单线程仅解码参考帧；完整=单线程完整解码全部帧（4K50 单线程会掉帧）。信息栏和状态栏显示「单线程·跳帧」「单线程·完整」等，Network 中只加载实际使用的 `avs2_single_decoder.*` 或 `avs2_decoder.*`。
+- **纯解码性能测试**：从 TS 中提取指定数量的视频访问单元（H.264/AVS+/AVS2/MPEG-2）或 AC-3/E-AC-3 帧，在 Worker 内仅统计 WASM 解码耗时，展示帧数、fps / 音频时长、相对实时倍率、分辨率/位深、采样率/声道和 WASM 堆内存（不含模块加载、TS 解复用与渲染）；
+- **轨道列表与选择**：解析 PAT/PMT，列出节目号、PID、类型、编码与 stream_type，可手动选择视频轨/音频轨以及 WASM 模式（自动识别 / AVS+ 视频 / AVS2 视频 / MPEG-2 视频 / H.264 视频 / 仅音频）。
+- **按需加载**：演示页初始打开及文件探测阶段不会加载任何 WASM 模块；开始播放或性能测试时，Worker 才根据所选编码动态 `import()` 对应解码器 JS，并只下载、解压该解码器的 `.wasm.gz`（例如 AVS2 + AC-3 只加载 avs2/ac3 两个模块）。
+- **音画同步**：AVS+、AVS2、MPEG-2、H.264 软解路径均使用解码器输出帧的真实 PTS 作为视频时间轴，以首个可解码画面为时间锚点并跳过更早的音频前导；重复/回退的 PTS 按递增 1 tick 处理并在下一个有效 PTS 重新对齐，缺失 PTS 时回退到首输入 PTS + 固定帧长合成；音频调度会按 `AudioContext` 输出延迟补偿。mpegts.js + AC-3/E-AC-3 路径通过重封装为 AAC 交给浏览器 MSE 原生同步（AAC 编码器 1 帧预填充延迟已在 PES 时间戳中扣除）；回退的 WebAudio 混合模式以首个视频 PES DTS 为共同时间轴原点，并用 `requestVideoFrameCallback` 对齐浏览器实际呈现帧时刻；演示页工具栏“音频偏移 ms”（正数使音频更早、负数更晚）用于回退混合模式与 WASM 视频播放的手动补偿。
+
+## 去隔行与 50 场渲染
+
+- 「解码设置」提供「去隔行」选择：**自动**（默认，按解码帧的 `interlaced` 标记决定）、**关闭**（整帧 25 fps 输出）、**强制 50 场**（即使没有隔行标记也按两场输出）。播放中切换立即生效。
+- 自动识别覆盖 **MPEG-2、AVS+、H.264**：WASM 解码封装都从 FFmpeg `AVFrame` 暴露 `interlaced`、`topFieldFirst`、`repeatPict`；H.264 1080i 样片实测自动识别为隔行 TFF 并按 50 场渲染。
+- **H.265/HEVC** 仍由 `mpegts.js + MSE` 交给浏览器/硬件解码（若有 AC-3/E-AC-3 音频则通过转码为 AAC 重新封装进同一 MSE 流同步播放，或在浏览器不支持 AAC 编码时走 WASM 混合音频回退），页面上的 50 场去隔行不作用于 H.265/HEVC。HEVC 的 HDR 由浏览器/系统原生处理：`mpegts.js` 将包含 SPS VUI 的 VPS/SPS/PPS 写入 fMP4 的 `hvcC`，浏览器识别 BT.2020/HLG/PQ 后在支持 HDR 的显示器上直接输出 HDR，在 SDR 显示器上自动映射；无需页面介入 Canvas HDR，也不在页面的 WASM HDR 标签中显示。
+- 自动/强制模式下，隔行帧按 `top_field_first` 顺序拆成 top/bottom 两场，以半帧间隔（25i 为 20 ms）调度并输出 50 场/s。`YuvRenderer` 去隔行使用 WebGL2 shader：当前帧场行保持原样；缺失行在静态区域复用当前帧另一场的完整垂直细节，并通过对比当前帧与上一帧的缺失行/相邻场行差异检测运动（同时覆盖当前场与缺失行的运动），运动区域改用边缘方向插值（ELA，取上/下场行 ±3 像素多条对角线中差值最小的方向），避免原 bob 垂直插值造成的线条抖动以及时间 weave 在运动边缘产生的梳齿/重影。同一解码帧两场复用同一纹理上传，上一帧 Y 纹理仅用于运动检测。
+- 对外 API：
+  - `WasmPlayer` 构造函数支持 `deinterlace: 'auto' | 'off' | 'force'`（也接受 `true`→自动、`false`→关闭）；提供 `setDeinterlace(mode)` 动态切换、`deinterlace` 当前模式和 `deinterlaceEnabled` 布尔值。
+  - `YuvRenderer.render(frame, { deinterlace: true, field: 0 | 1 })`：`field=0` 为上场（偶数行）、`field=1` 为下场的去隔行渲染；不传选项时与原有整帧渲染完全一致。
+  - `Mpeg2Decoder`、`AvsPlusDecoder` 与 `H264Decoder` 输出帧包含 `interlaced` / `topFieldFirst` / `repeatPict`，上层可据此自行决定是否启用去隔行。
+
+本地服务器会发送 COOP/COEP 响应头。通过 `localhost` 启动后，可以在页面顶部查看跨源隔离、SharedArrayBuffer、WebGL2 和 HDR Canvas 的检测结果。普通局域网 HTTP 地址会触发 AVS2 单线程回退。
+
+## GitHub Pages 在线演示
+
+仓库内置 `.github/workflows/pages.yml`，推送到 `main`（或手动触发 workflow）时会自动构建并部署静态演示站：
+
+- 部署内容：`_site/demo/`（演示页与 vendor）、`_site/src/`、`_site/dist/`、根目录 `coi-sw.js` 以及 `LICENSE`、`LICENSES/`、说明文件；根路径 `/` 会自动跳转到 `./demo/`。
+- 使用前在仓库 **Settings → Pages → Build and deployment** 选择 **GitHub Actions** 作为 Source。
+- 站点地址：`https://<user>.github.io/<repo>/demo/`（若使用自定义域名则为 `https://<domain>/demo/`）。
+- **关于跨源隔离**：GitHub Pages 不支持自定义 COOP/COEP 响应头，演示页会在静态托管环境下注册根作用域 Service Worker（`coi-sw.js`），为同源响应补上 `Cross-Origin-Opener-Policy: same-origin` / `Cross-Origin-Embedder-Policy: require-corp` 并自动刷新一次，使 AVS2 pthread 可以使用 `SharedArrayBuffer`。首次打开可能看到“正在通过 Service Worker 启用跨源隔离”的提示并自动刷新；需要浏览器支持 Service Worker 和 `DecompressionStream`（用于解压 `.wasm.gz`）。若浏览器支持 `DecompressionStream` 但不支持或禁用了 Service Worker，MPEG-2 / AVS+ / AC-3 与 mpegts.js 仍可用，仅 AVS2 多线程不可用；若缺少 `DecompressionStream`，则所有 WASM 解码器都无法加载；可在构建时保留未压缩 `.wasm` 并调整加载方式。
+- 如果仓库默认分支不是 `main`，请相应修改 workflow 的 `branches` 触发条件。

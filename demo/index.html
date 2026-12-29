@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>decoder_wasm · MPEG-TS 播放器</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./demo.css">
+  <script src="./coi-serviceworker.js"></script>
+  <script src="./vendor/mpegts.js"></script>
+  <script type="module" src="./demo.js"></script>
+</head>
+<body>
+  <header>
+    <div class="shell topbar">
+      <h1>
+        <svg viewBox="0 0 36 32" aria-hidden="true"><path d="M1 4Q1 1 4 3L22 15Q23.5 16 22 17L4 29Q1 31 1 28Z M14 2L34 15Q35.5 16 34 17L14 30V24L26 16L14 8Z"/></svg>
+        decoder<span>_</span>wasm
+      </h1>
+      <nav aria-label="工作区">
+        <button id="playerTab" aria-pressed="true"><i data-icon="screen"></i>播放器</button>
+        <button id="benchTab" aria-pressed="false"><i data-icon="bars"></i>性能测试</button>
+      </nav>
+      <div class="tools">
+        <button id="runtime" popovertarget="capabilityChips"><span class="dot"></span><span id="runtimeLabel">运行环境</span><i data-icon="down"></i></button>
+        <div id="capabilityChips" popover></div>
+        <button popovertarget="keys" title="键盘快捷键" aria-label="键盘快捷键"><i data-icon="keyboard"></i></button>
+        <div id="keys" popover>
+          <strong>键盘快捷键</strong>
+          <div>播放 / 暂停 <kbd>空格</kbd></div>
+          <div>后退 / 前进 5 秒 <kbd>← / →</kbd></div>
+          <div>静音 <kbd>M</kbd></div>
+          <div>全屏 <kbd>F</kbd></div>
+        </div>
+        <button id="theme" popovertarget="themes" title="外观主题" aria-label="外观主题"><i data-icon="sun"></i></button>
+        <div id="themes" popover>
+          <button data-theme="dark">深色</button>
+          <button data-theme="light">浅色</button>
+          <button data-theme="system">跟随系统</button>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main class="shell">
+    <input id="fileInput" type="file" accept=".ts,.m2ts,.mts,video/mp2t" hidden>
+    <div id="envWarning" role="alert" hidden></div>
+    <div id="fileMeta" hidden>
+      <i data-icon="file"></i><strong id="dropTitle"></strong><span id="dropHint"></span>
+      <button data-open><i data-icon="folder"></i>更换文件</button>
+    </div>
+    <div class="workspace">
+      <div id="playerPage">
+        <section id="playerCard" aria-label="视频播放器">
+          <div id="stage">
+            <video id="mseVideo" playsinline hidden></video>
+            <canvas id="wasmCanvas" hidden></canvas>
+            <canvas id="seekFrame" aria-hidden="true" hidden></canvas>
+            <button id="stagePlaceholder" hidden></button>
+            <div id="playerOverlay" hidden></div>
+            <div id="dropZone">
+              <canvas id="wave" aria-hidden="true"></canvas>
+              <div class="upload">
+                <i data-icon="film"></i>
+                <h2>拖入 MPEG-TS 文件</h2>
+                <p>支持 188 字节包长的 TS 流</p>
+                <button class="primary" data-open><i data-icon="folder"></i>打开文件</button>
+              </div>
+            </div>
+            <div id="wasmLoading" class="wasm-loading" role="status" hidden></div>
+          </div>
+          <div id="seekRow">
+            <div class="timeline">
+              <input id="seekBar" type="range" min="0" max="100" value="0" step="0.1" aria-label="播放进度" disabled>
+              <output id="preview" hidden></output>
+            </div>
+            <div class="transport">
+              <button id="btnPlay" aria-label="播放" title="播放 (空格)" disabled><i data-icon="play"></i></button>
+              <button id="btnPause" title="暂停 / 继续 (空格)" hidden disabled>暂停</button>
+              <button id="btnStop" aria-label="停止" title="停止" disabled><i data-icon="stop"></i></button>
+              <button id="mute" aria-label="静音" title="静音 (M)"><i data-icon="volume"></i></button>
+              <input type="range" id="volume" min="0" max="100" value="100" aria-label="音量">
+              <span id="seekTime">00:00 / 00:00</span>
+              <button id="pip" aria-label="画中画" title="画中画" hidden><i data-icon="pip"></i></button>
+              <button id="settingsButton" title="解码设置" aria-label="解码设置"><i data-icon="settings"></i></button>
+              <button id="btnFullscreen" title="全屏 (F)" aria-label="全屏"><i data-icon="expand"></i></button>
+              <button id="btnExitFullscreen" title="退出全屏 (F)" aria-label="退出全屏"><i data-icon="collapse"></i></button>
+            </div>
+          </div>
+        </section>
+        <section class="monitor">
+          <div class="monitor-heading">
+            <h2><i data-icon="pulse"></i>实时性能</h2>
+            <span id="playbackStatus" role="status">待机</span>
+          </div>
+          <dl class="readings">
+            <div title="WASM 视频输出帧数除以解码及帧整理耗时"><dt>解码吞吐</dt><dd><b id="decodeRate">—</b> fps</dd><canvas id="decodePlot"></canvas></div>
+            <div id="renderMetric" title="最近约 2 秒内实际渲染的帧数或场数除以经过的时间"><dt>渲染速度</dt><dd><b id="renderRate">—</b> <span id="rateUnit">fps</span></dd><canvas id="renderPlot"></canvas></div>
+            <div><dt id="dropLabel">丢帧</dt><dd><b id="dropped">—</b></dd></div>
+            <div title="音视频解码 Worker 的 WASM 线性内存总量"><dt>WASM 内存</dt><dd><b id="heap">—</b> MiB</dd></div>
+            <div><dt>显示队列</dt><dd><b id="queue">—</b> <span id="queueUnit">帧</span></dd></div>
+          </dl>
+        </section>
+      </div>
+      <section id="benchmarkPage" hidden>
+        <h2><i data-icon="bars"></i>纯解码性能测试</h2>
+        <p>仅统计 WASM 解码耗时，排除模块加载、TS 解复用和渲染时间。</p>
+        <button class="secondary" id="benchOpen" data-open><i data-icon="folder"></i>打开文件</button>
+        <label id="compareRow" hidden><input type="checkbox" id="compareThreads"> 对比 AVS2 解码线程（1 / 2 / 4 / 6 / 8）</label>
+        <div class="bench-controls">
+          <label class="field">
+            <span>视频最多帧数</span>
+            <input id="benchVideoFrames" type="number" min="1" max="5000" value="150">
+          </label>
+          <label class="field">
+            <span>音频最多帧数</span>
+            <input id="benchAudioFrames" type="number" min="1" max="20000" value="1000">
+          </label>
+          <label class="check">
+            <input id="benchDoVideo" type="checkbox" checked disabled>
+            <span>视频解码</span>
+          </label>
+          <label class="check">
+            <input id="benchDoAudio" type="checkbox" checked disabled>
+            <span>音频解码</span>
+          </label>
+          <button id="btnBenchmark" class="primary" disabled>开始测试</button>
+        </div>
+        <div id="benchStatus" class="status" role="status">请先打开本地 MPEG-TS 文件</div>
+        <div id="benchResults" class="bench-results">
+          <div id="benchVideoResult" class="result-card" hidden></div>
+          <div id="benchAudioResult" class="result-card" hidden></div>
+        </div>
+        <div id="comparison" hidden></div>
+        <button class="secondary" id="copyResults" hidden><i data-icon="copy"></i>复制结果</button>
+      </section>
+      <aside>
+        <div class="tabs">
+          <button id="settingsTab" aria-pressed="true"><i data-icon="sliders"></i>解码设置</button>
+          <button id="infoTab" aria-pressed="false"><i data-icon="info"></i>媒体信息</button>
+        </div>
+        <section id="settingsPanel">
+          <h3><i data-icon="screen"></i>解码参数</h3>
+          <div class="settings">
+            <label class="field">
+              <span>播放引擎</span>
+              <select id="engineSelect">
+                <option value="mpegts">mpegts.js</option>
+                <option value="wasm" selected>WASM 解码</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>视频解码器</span>
+              <select id="wasmCodecSelect">
+                <option value="auto">自动识别</option>
+                <option value="avsplus">AVS+ 视频</option>
+                <option value="avs2">AVS2 视频</option>
+                <option value="mpeg2">MPEG-2 视频</option>
+                <option value="h264">H.264 视频</option>
+                <option value="audio">仅音频</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>AVS2 线程</span>
+              <select id="threadsSelect" disabled>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="4" selected>4</option>
+                <option value="6">6</option>
+                <option value="8">8</option>
+              </select>
+            </label>
+            <label class="field" title="AVS2 单线程模式（线程=1 或缺少跨源隔离时可用）：自动=单线程并仅对 4K≥45fps 流自动跳帧；跳帧=单线程并仅解码参考帧；完整=单线程完整解码全部帧（4K50 单线程会掉帧）">
+              <span>单线程模式</span>
+              <select id="avs2SingleModeSelect" disabled>
+                <option value="auto" selected>自动</option>
+                <option value="skip">跳帧</option>
+                <option value="full">完整</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>去隔行</span>
+              <select id="deinterlaceSelect">
+                <option value="auto" selected>自动</option>
+                <option value="off">关闭</option>
+                <option value="force">强制 50 场</option>
+              </select>
+            </label>
+            <label class="field" title="正数让音频更早，负数让音频更晚；适用于 mpegts.js 混合音频与 WASM 视频播放">
+              <span>音频偏移 (ms)</span>
+              <input id="audioOffsetInput" type="number" min="-1000" max="1000" step="10" value="0">
+            </label>
+          </div>
+          <h3><i data-icon="layers"></i>轨道选择</h3>
+          <div class="track-pickers">
+            <label class="field">
+              <span>视频轨道</span>
+              <select id="videoTrackSelect" disabled>
+                <option value="">未选择</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>音频轨道</span>
+              <select id="audioTrackSelect" aria-describedby="audioHint" disabled>
+                <option value="">未选择</option>
+              </select>
+            </label>
+          </div>
+          <div id="audioHint">
+            <strong>AC-3 / E-AC-3 音频</strong>
+            <div id="audioRoute">mpegts.js 优先转为 AAC-LC 立体声（192 kbps），WASM 直接解码为 PCM。</div>
+          </div>
+        </section>
+        <section id="infoPanel" hidden>
+          <p id="infoEmpty">打开文件后查看媒体信息</p>
+          <div id="mediaDetails" hidden>
+            <h3><i data-icon="file"></i>文件</h3>
+            <dl id="fileDetails" class="metrics"></dl>
+            <h3><i data-icon="screen"></i>视频</h3>
+            <dl id="videoDetails" class="metrics"></dl>
+            <h3><i data-icon="volume"></i>音频</h3>
+            <dl id="audioDetails" class="metrics"></dl>
+            <details><summary>全部轨道</summary>
+              <div class="table-wrap">
+                <table id="trackTable" class="table">
+                  <thead>
+                    <tr><th>节目</th><th>PID</th><th>类型</th><th>编码</th><th>Stream Type</th></tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </details>
+            <p id="probeMeta"></p>
+            <p id="playerInfo"></p>
+          </div>
+        </section>
+      </aside>
+    </div>
+    <footer>
+      <span><i data-icon="shield"></i>文件仅在本地处理，不会上传</span>
+      <span>AVS+ · AVS2 · H.264 · MPEG-2 · AC-3 · E-AC-3</span>
+    </footer>
+  </main>
+</body>
+</html>

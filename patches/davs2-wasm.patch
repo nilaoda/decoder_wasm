@@ -1,0 +1,487 @@
+diff -ruN a/build/linux/configure b/build/linux/configure
+--- a/build/linux/configure	2026-12-29 01:37:24
++++ b/build/linux/configure	2026-12-29 01:37:24
+@@ -1035,7 +1035,7 @@
+ fi
+ [ "$lto" = "auto" ] && lto="no"
+ 
+-if [ "$ARCH" != "AARCH64" ] && [ "$ARCH" != "ARM" ] && cc_check '' -fno-tree-vectorize ; then
++if [ "$ARCH" != "AARCH64" ] && [ "$ARCH" != "ARM" ] && [ "$ARCH" != "WASM32" ] && cc_check '' -fno-tree-vectorize ; then
+     CFLAGS="$CFLAGS -fno-tree-vectorize"
+ fi
+ 
+diff -ruN a/source/common/common.cc b/source/common/common.cc
+--- a/source/common/common.cc	2026-12-29 01:37:24
++++ b/source/common/common.cc	2026-12-29 01:37:24
+@@ -291,7 +291,7 @@
+ 
+     davs2_thread_mutex_lock(&xlist->list_mutex);
+ 
+-    if (wait && !xlist->i_node_num) {
++    while (wait && !xlist->i_node_num) {
+         davs2_thread_cond_wait(&xlist->list_cond, &xlist->list_mutex);
+     }
+ 
+diff -ruN a/source/common/common.h b/source/common/common.h
+--- a/source/common/common.h	2026-12-29 01:37:24
++++ b/source/common/common.h	2026-12-29 01:37:24
+@@ -853,6 +853,8 @@
+     davs2_frame_t      *frame;       /* the source frame */
+     davs2_seq_info_t *head;        /* sequence head used to decode the frame */
+     davs2_picture_t  *pic;         /* the output picture */
++    uint8_t            *buf;         /* lazy pixel buffer for non-zero-copy output */
++    size_t              buf_size;
+ 
+     davs2_outpic_t     *next;        /* next node */
+ };
+diff -ruN a/source/common/cpu.cc b/source/common/cpu.cc
+--- a/source/common/cpu.cc	2026-12-29 01:37:24
++++ b/source/common/cpu.cc	2026-12-29 01:37:24
+@@ -396,7 +396,7 @@
+ }
+ #endif // if DAVS2_ARCH_X86
+ 
+-#if SYS_LINUX && !(defined(__ARM_ARCH_7A__) || defined(__ARM_ARCH_7__))
++#if SYS_LINUX && !defined(__EMSCRIPTEN__) && !(defined(__ARM_ARCH_7A__) || defined(__ARM_ARCH_7__))
+ /* ---------------------------------------------------------------------------
+  */
+ int sched_getaffinity(pid_t pid, size_t cpusetsize, cpu_set_t *mask);
+@@ -406,7 +406,9 @@
+  */
+ int davs2_cpu_num_processors(void)
+ {
+-#if !HAVE_THREAD
++#if defined(__EMSCRIPTEN__)
++    return 8;
++#elif !HAVE_THREAD
+     return 1;
+ #elif defined(__ARM_ARCH_7A__) || defined(__ARM_ARCH_7__)
+     return 2;
+diff -ruN a/source/common/davs2.cc b/source/common/davs2.cc
+--- a/source/common/davs2.cc	2026-12-29 01:37:24
++++ b/source/common/davs2.cc	2026-12-29 01:37:24
+@@ -113,16 +113,31 @@
+     es_unit = mgr->es_unit;
+ 
+     if (len > 0) {
++        /* Retire the previous unit first so the capacity check and copy
++         * below always target the buffer that will actually receive data. */
++        if (DAVS2_ISUNIT(start_code) && es_unit->len > 0) {
++            ret_es_unit = es_unit;
++            /* fetch a node again from idle list */
++            es_unit = (es_unit_t *)xl_remove_head(&mgr->packets_idle, 1);
++            mgr->es_unit = es_unit;
++        }
++
+         if (es_unit->size < es_unit->len + len) {
+             /* reallocate frame buffer */
+-            int new_size = es_unit->len + len + MAX_ES_FRAME_SIZE * 2;
++            int needed = es_unit->len + len;
++            int new_size = (needed + 65535) & ~65535;
+             es_unit_t *new_es_unit;
+ 
++            if (new_size < needed) {
++                new_size = needed;
++            }
+             if ((new_es_unit = es_unit_alloc(new_size)) == NULL) {
+                 return NULL;
+             }
+ 
+-            memcpy(new_es_unit, es_unit, sizeof(es_unit_t));   /* copy ES Unit information */
++            /* copy ES unit header information (not the old size field) */
++            memcpy(new_es_unit, es_unit, offsetof(es_unit_t, data));
++            new_es_unit->size = new_size;
+             memcpy(new_es_unit->data, es_unit->data, es_unit->len * sizeof(uint8_t));
+ 
+             es_unit_free(es_unit);
+@@ -131,12 +146,6 @@
+         }
+ 
+         /* copy stream data */
+-        if (DAVS2_ISUNIT(start_code) && es_unit->len > 0) {
+-            ret_es_unit = es_unit;
+-            /* fetch a node again from idle list */
+-            es_unit = (es_unit_t *)xl_remove_head(&mgr->packets_idle, 1);
+-            mgr->es_unit = es_unit;
+-        }
+         memcpy(es_unit->data + es_unit->len, data, len * sizeof(uint8_t));
+         es_unit->len += len;
+         es_unit->pts  = pts;
+@@ -176,6 +185,13 @@
+             break;
+         }
+ 
++        {
++            davs2_outpic_t *outpic = (davs2_outpic_t *)pic;
++            if (outpic->buf) {
++                davs2_free(outpic->buf);
++                outpic->buf = NULL;
++            }
++        }
+         davs2_free(pic);
+     }
+ 
+@@ -190,6 +206,9 @@
+ 
+ /* ---------------------------------------------------------------------------
+  */
++#define ES_UNIT_POOL_BASE      8
++#define ES_UNIT_INITIAL_SIZE   (512 * 1024)
++
+ static int
+ create_all_lists(davs2_mgr_t *mgr)
+ {
+@@ -201,8 +220,8 @@
+         goto fail;
+     }
+ 
+-    for (i = 0; i < MAX_ES_FRAME_NUM + mgr->param.threads; i++) {
+-        es_unit = es_unit_alloc(MAX_ES_FRAME_SIZE);
++    for (i = 0; i < ES_UNIT_POOL_BASE + mgr->param.threads; i++) {
++        es_unit = es_unit_alloc(ES_UNIT_INITIAL_SIZE);
+ 
+         if (es_unit) {
+             xl_append(&mgr->packets_idle, es_unit);
+@@ -244,7 +263,7 @@
+ /* ---------------------------------------------------------------------------
+  */
+ static
+-davs2_outpic_t *output_list_get_one_output_picture(davs2_mgr_t *mgr)
++davs2_outpic_t *output_list_get_one_output_picture(davs2_mgr_t *mgr, int wait)
+ {
+     davs2_outpic_t *pic   = NULL;
+ 
+@@ -268,6 +287,11 @@
+              * 如何保证输出顺序的有效性？需要在输出队列由多少帧时进行输出。
+              */
+             if (frame->i_poc > mgr->outpics.output) {
++                if (!wait) {
++                    davs2_thread_mutex_unlock(&mgr->mutex_mgr);
++                    return NULL;
++                }
++
+                 /* the end of the stream occurs */
+                 if (mgr->b_flushing &&
+                     mgr->num_frames_in == mgr->num_frames_out + mgr->outpics.num_output_pic) {
+@@ -313,9 +337,9 @@
+ {
+     davs2_outpic_t *pic   = NULL;
+     int b_wait_new_frame = mgr->num_frames_in + mgr->num_decoders - mgr->num_frames_out > 8 + mgr->num_aec_thread;
++    int wait_for_output = is_flush || b_wait_new_frame;
+ 
+-    while (mgr->num_frames_in > mgr->num_frames_out && /* no more output */
+-           (b_wait_new_frame || is_flush)) {
++    while (mgr->num_frames_in > mgr->num_frames_out) { /* no more output */
+         if (mgr->new_sps) {
+             memcpy(headerset, &mgr->seq_info.head, sizeof(davs2_seq_info_t));
+             mgr->new_sps = FALSE; /* set flag */
+@@ -324,13 +348,15 @@
+         }
+ 
+         /* check for the next frame */
+-        pic = output_list_get_one_output_picture(mgr);
++        pic = output_list_get_one_output_picture(mgr, wait_for_output);
+ 
+-        if (pic == NULL) {
+-            davs2_sleep_ms(1);
+-        } else {
++        if (pic != NULL) {
+             break;
+         }
++        if (!wait_for_output) {
++            return DAVS2_DEFAULT;
++        }
++        davs2_sleep_ms(1);
+     }
+ 
+     if (pic == NULL) {
+@@ -345,8 +371,8 @@
+ 
+     mgr->num_frames_out++;
+ 
+-    /* copy out */
+-    davs2_write_a_frame(pic->pic, pic->frame);
++    /* copy out (zero-copy for matching bit depth) */
++    davs2_write_a_frame(pic, pic->frame);
+ 
+     /* release reference when it would no more be needed */
+     if (pic->pic->dec_frame == NULL) {
+diff -ruN a/source/common/decoder.cc b/source/common/decoder.cc
+--- a/source/common/decoder.cc	2026-12-29 01:37:24
++++ b/source/common/decoder.cc	2026-12-29 01:37:24
+@@ -818,7 +818,10 @@
+ 
+     assert((h->i_width  & 7) == 0);
+     assert((h->i_height & 7) == 0);
+-    size_extra_frame = 2 * davs2_frame_get_size(h->i_width, h->i_height, h->i_chroma_format, 1);
++    /* WASM lazy background */
++    if (h->b_bkgnd_picture) {
++        size_extra_frame += 2 * davs2_frame_get_size(h->i_width, h->i_height, h->i_chroma_format, 1);
++    }
+     size_extra_frame += (h->b_alf + h->b_sao) * davs2_frame_get_size(h->i_width, h->i_height, h->i_chroma_format, 0);
+ 
+     mem_size = sizeof(int8_t)     * (w_in_spu + 16) * (h_in_spu + 1) + /* M1, size of intra prediction mode buffer */
+@@ -902,11 +905,13 @@
+     /* -------------------------------------------------------------
+      * allocate frame buffers */
+ 
+-    // AVS-S
+-    h->f_background_ref = davs2_frame_new(h->i_width, h->i_height, h->i_chroma_format, &mem_base, 1);
+-    ALIGN_POINTER(mem_base);
+-    h->f_background_cur = davs2_frame_new(h->i_width, h->i_height, h->i_chroma_format, &mem_base, 1);
+-    ALIGN_POINTER(mem_base);
++    // AVS-S background frames are only needed when the sequence enables them.
++    if (h->b_bkgnd_picture) {
++        h->f_background_ref = davs2_frame_new(h->i_width, h->i_height, h->i_chroma_format, &mem_base, 1);
++        ALIGN_POINTER(mem_base);
++        h->f_background_cur = davs2_frame_new(h->i_width, h->i_height, h->i_chroma_format, &mem_base, 1);
++        ALIGN_POINTER(mem_base);
++    }
+ 
+     // ALF
+     if (h->b_alf) {
+@@ -937,8 +942,9 @@
+ /* ---------------------------------------------------------------------------
+  * write a frame to output picture
+  */
+-void davs2_write_a_frame(davs2_picture_t *pic, davs2_frame_t *frame)
++void davs2_write_a_frame(davs2_outpic_t *outpic, davs2_frame_t *frame)
+ {
++    davs2_picture_t *pic = outpic->pic;
+     int img_width    = pic->widths[0];
+     int img_height   = pic->lines[0];
+     int img_width_c  = (img_width / 2);
+@@ -968,6 +974,23 @@
+         pic->strides[1] = frame->i_stride[1] * num_bytes_per_sample;
+         pic->strides[2] = frame->i_stride[2] * num_bytes_per_sample;
+     } else if (!shift1 && frame->i_output_bit_depth == 8) { // 8bit encode -> 8bit output
++        size_t luma_size = (size_t)img_width * img_height * sizeof(pel_t);
++        size_t chroma_size = (size_t)img_width_c * img_height_c * sizeof(pel_t);
++        size_t needed = luma_size + chroma_size * (pic->num_planes == 3 ? 2 : 0);
++        if (!outpic->buf || outpic->buf_size < needed) {
++            uint8_t *nb = (uint8_t *)davs2_malloc(needed);
++            if (!nb) {
++                return;
++            }
++            if (outpic->buf) {
++                davs2_free(outpic->buf);
++            }
++            outpic->buf = nb;
++            outpic->buf_size = needed;
++        }
++        pic->planes[0] = outpic->buf;
++        pic->planes[1] = outpic->buf + luma_size;
++        pic->planes[2] = pic->planes[1] + chroma_size;
+         p_dst = pic->planes[0];
+         i_dst = pic->strides[0];
+         p_src = frame->planes[0];
+@@ -1012,6 +1035,23 @@
+             }
+         }
+     } else if (shift1 && frame->i_output_bit_depth == 8) { // 10bit encode -> 8bit output
++        size_t luma_size = (size_t)img_width * img_height * sizeof(pel_t);
++        size_t chroma_size = (size_t)img_width_c * img_height_c * sizeof(pel_t);
++        size_t needed = luma_size + chroma_size * (pic->num_planes == 3 ? 2 : 0);
++        if (!outpic->buf || outpic->buf_size < needed) {
++            uint8_t *nb = (uint8_t *)davs2_malloc(needed);
++            if (!nb) {
++                return;
++            }
++            if (outpic->buf) {
++                davs2_free(outpic->buf);
++            }
++            outpic->buf = nb;
++            outpic->buf_size = needed;
++        }
++        pic->planes[0] = outpic->buf;
++        pic->planes[1] = outpic->buf + luma_size;
++        pic->planes[2] = pic->planes[1] + chroma_size;
+         p_dst = pic->planes[0];
+         i_dst = pic->strides[0];
+         p_src = frame->planes[0];
+diff -ruN a/source/common/decoder.h b/source/common/decoder.h
+--- a/source/common/decoder.h	2026-12-29 01:37:24
++++ b/source/common/decoder.h	2026-12-29 01:37:24
+@@ -53,7 +53,7 @@
+ #define decoder_free_extra_buffer FPFX(decoder_free_extra_buffer)
+ void decoder_free_extra_buffer(davs2_t *h);
+ #define davs2_write_a_frame FPFX(write_a_frame)
+-void davs2_write_a_frame(davs2_picture_t *pic, davs2_frame_t *frame);
++void davs2_write_a_frame(davs2_outpic_t *outpic, davs2_frame_t *frame);
+ 
+ #define task_get_references FPFX(task_get_references)
+ int  task_get_references(davs2_t *h, int64_t pts, int64_t dts, int64_t pos);
+diff -ruN a/source/common/header.cc b/source/common/header.cc
+--- a/source/common/header.cc	2026-12-29 01:37:24
++++ b/source/common/header.cc	2026-12-29 01:37:24
+@@ -875,9 +875,11 @@
+     davs2_outpic_t *pic = NULL;
+     uint8_t *buf;
+ 
++    /* Pixel storage is allocated lazily only when write_a_frame cannot use
++     * the zero-copy plane pointers (e.g. 8-bit output from 10-bit decode). */
+     buf = (uint8_t *)davs2_malloc(sizeof(davs2_outpic_t)     +
+                                    sizeof(davs2_seq_info_t) +
+-                                   sizeof(davs2_picture_t)  + sizeof(pel_t) * w * h * 3 / 2);
++                                   sizeof(davs2_picture_t));
+     if (buf == NULL) {
+         return NULL;
+     }
+@@ -888,6 +890,8 @@
+ 
+     pic->frame = NULL;
+     pic->next  = NULL;
++    pic->buf = NULL;
++    pic->buf_size = 0;
+ 
+     pic->head = (davs2_seq_info_t *)buf;
+     buf      += sizeof(davs2_seq_info_t);
+@@ -896,9 +900,9 @@
+     buf     += sizeof(davs2_picture_t);
+ 
+     pic->pic->num_planes = 3;
+-    pic->pic->planes[0] = buf;
+-    pic->pic->planes[1] = pic->pic->planes[0] + w * h * sizeof(pel_t);
+-    pic->pic->planes[2] = pic->pic->planes[1] + w * h / 4 * sizeof(pel_t);
++    pic->pic->planes[0] = NULL;
++    pic->pic->planes[1] = NULL;
++    pic->pic->planes[2] = NULL;
+     pic->pic->widths[0] = w;
+     pic->pic->widths[1] = w / 2;
+     pic->pic->widths[2] = w / 2;
+@@ -915,6 +919,10 @@
+ void free_picture(davs2_outpic_t *pic)
+ {
+     if (pic) {
++        if (pic->buf) {
++            davs2_free(pic->buf);
++            pic->buf = NULL;
++        }
+         davs2_free(pic);
+     }
+ }
+@@ -959,12 +967,10 @@
+     size_t        mem_size = 0;
+     int i;
+ 
+-    mgr->dpbsize = mgr->num_decoders + seq->picture_reorder_delay + 16;  /// !!! FIXME: decide dpb buffer size ?
+-    mgr->dpbsize += 8;  // FIXME: 需要减少
++    mgr->dpbsize = mgr->num_decoders + seq->picture_reorder_delay + AVS2_MAX_REFS;
+ 
+     mem_size = mgr->dpbsize * sizeof(davs2_frame_t *)
+         + davs2_frame_get_size(seq->i_enc_width, seq->i_enc_height, seq->head.chroma_format, 1) * mgr->dpbsize
+-        + davs2_frame_get_size(seq->i_enc_width, seq->i_enc_height, seq->head.chroma_format, 0)
+         + CACHE_LINE_SIZE * (mgr->dpbsize + 2);
+ 
+     mem_ptr = (uint8_t *)davs2_malloc(mem_size);
+@@ -1052,6 +1058,7 @@
+     }
+ 
+     if (h->b_sao != seq->enable_sao || h->b_alf != seq->enable_alf ||
++        h->b_bkgnd_picture != seq->enable_background_picture ||
+         h->i_chroma_format != (int)seq->head.chroma_format || h->i_lcu_level != seq->log2_lcu_size ||
+         h->i_image_width != (int)seq->head.width || h->i_image_height != (int)seq->head.height ||
+         h->p_integral == NULL) {
+@@ -1079,6 +1086,7 @@
+         /* encoding tools configuration */
+         h->b_sao            = seq->enable_sao;
+         h->b_alf            = seq->enable_alf;
++        h->b_bkgnd_picture  = seq->enable_background_picture;
+ 
+         if (decoder_alloc_extra_buffer(h) < 0) {
+             h->i_lcu_level     = 0;
+diff -ruN a/source/common/intra.cc b/source/common/intra.cc
+--- a/source/common/intra.cc	2026-12-29 01:37:24
++++ b/source/common/intra.cc	2026-12-29 01:37:24
+@@ -2975,15 +2975,6 @@
+         ipred[VERT_PRED] = intra_pred_ver_sse128_10bit;
+ #endif
+     }
+-#if ARCH_AARCH64 && HIGH_BIT_DEPTH
+-    if (cpuid & DAVS2_CPU_NEON) {
+-        ipred[DC_PRED] = intra_pred_dc_neon_10bit;
+-        ipred[PLANE_PRED] = intra_pred_plane_neon_10bit;
+-        ipred[BI_PRED] = intra_pred_bilinear_neon_10bit;
+-        ipred[HOR_PRED] = intra_pred_hor_neon_10bit;
+-        ipred[VERT_PRED] = intra_pred_ver_neon_10bit;
+-    }
+-#endif
+ 
+     /* 8/10bit assemble*/
+     if (cpuid & DAVS2_CPU_AVX2 ) {
+@@ -3026,6 +3017,15 @@
+ #else
+     UNUSED_PARAMETER(cpuid);
+ #endif //if HAVE_MMX
++#if ARCH_AARCH64 && HIGH_BIT_DEPTH
++    if (cpuid & DAVS2_CPU_NEON) {
++        ipred[DC_PRED] = intra_pred_dc_neon_10bit;
++        ipred[PLANE_PRED] = intra_pred_plane_neon_10bit;
++        ipred[BI_PRED] = intra_pred_bilinear_neon_10bit;
++        ipred[HOR_PRED] = intra_pred_hor_neon_10bit;
++        ipred[VERT_PRED] = intra_pred_ver_neon_10bit;
++    }
++#endif
+ 
+ #undef ANG_X_OFFSET
+ #undef ANG_XY_OFFSET
+diff -ruN a/source/common/osdep.h b/source/common/osdep.h
+--- a/source/common/osdep.h	2026-12-29 01:37:24
++++ b/source/common/osdep.h	2026-12-29 01:37:24
+@@ -317,6 +317,7 @@
+ #define davs2_thread_cond_t              int
+ #define davs2_thread_cond_init(c,f)      0
+ #define davs2_thread_cond_destroy(c)
++#define davs2_thread_cond_signal(c)
+ #define davs2_thread_cond_broadcast(c)
+ #define davs2_thread_cond_wait(c,m)
+ #define davs2_thread_attr_t              int
+@@ -355,6 +356,12 @@
+ 
+ #if SYS_WINDOWS
+ #define davs2_sleep_ms(x)              Sleep(x)
++#elif defined(__EMSCRIPTEN__)
++#if HAVE_POSIXTHREAD
++#define davs2_sleep_ms(x)              usleep((x) * 1000)
++#else
++#define davs2_sleep_ms(x)              ((void)0)
++#endif
+ #else
+ #define davs2_sleep_ms(x)              usleep(x * 1000)
+ #endif
+diff -ruN a/source/common/threadpool.cc b/source/common/threadpool.cc
+--- a/source/common/threadpool.cc	2026-12-29 01:37:24
++++ b/source/common/threadpool.cc	2026-12-29 01:37:24
+@@ -267,11 +267,14 @@
+         davs2_sync_job_list_push(&pool->uninit, job);
+     }
+ 
++    /* WASM single-thread */
++#if HAVE_THREAD
+     for (i = 0; i < pool->num_total_threads; i++) {
+         if (davs2_thread_create(pool->thread_handle + i, NULL, davs2_threadpool_thread, pool)) {
+             goto fail;
+         }
+     }
++#endif
+ 
+     return 0;
+ 
+@@ -289,7 +292,17 @@
+     job->arg1 = arg1;
+     job->arg2 = arg2;
+     job->wait = wait_sign;
++    /* WASM single-thread */
++#if HAVE_THREAD
+     davs2_sync_job_list_push(&pool->run, job);
++#else
++    job->ret = job->func(job->arg1, job->arg2);
++    if (job->wait) {
++        davs2_sync_job_list_push(&pool->done, job);
++    } else {
++        davs2_sync_job_list_push(&pool->uninit, job);
++    }
++#endif
+ }
+ 
+ /* ---------------------------------------------------------------------------

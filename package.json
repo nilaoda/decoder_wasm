@@ -1,0 +1,36 @@
+{
+  "name": "decoder-wasm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "description": "Small WebAssembly decoders and AAC encoder (AC-3/E-AC-3, MPEG-2, AVS+, AVS2, H.264) with a JS MPEG-TS demuxer and browser demo",
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "setup": "bash scripts/setup-dependencies.sh",
+    "build": "npm run build:ac3 && npm run build:avs-plus && npm run build:mpeg2 && npm run build:avs2 && npm run build:avs2-single && npm run build:h264 && npm run build:aac-encoder",
+    "build:ac3": "bash scripts/build-ac3.sh",
+    "build:avs-plus": "bash scripts/build-avs-plus.sh",
+    "build:mpeg2": "bash scripts/build-mpeg2.sh",
+    "build:h264": "bash scripts/build-h264.sh",
+    "build:avs2": "bash scripts/build-avs2.sh",
+    "build:avs2-single": "bash scripts/build-avs2-single.sh",
+    "build:aac-encoder": "bash scripts/build-aac-encoder.sh",
+    "fixtures": "bash scripts/prepare-fixtures.sh",
+    "test": "node --test test/*.test.mjs",
+    "benchmark": "node scripts/benchmark.mjs",
+    "benchmark:workers": "node scripts/worker-benchmark.mjs",
+    "benchmark:avs": "node scripts/benchmark-avs.mjs",
+    "benchmark:avs2": "node scripts/benchmark-avs2.mjs",
+    "benchmark:avs2-single": "node scripts/benchmark-avs2-single.mjs",
+    "benchmark:mpeg2": "node scripts/benchmark-mpeg2.mjs",
+    "release": "bash scripts/release.sh",
+    "test:browser": "node --test test/browser.mjs",
+    "demo": "node scripts/serve-demo.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

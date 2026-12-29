@@ -1,0 +1,31 @@
+--- a/libavcodec/cavsdec.c
++++ b/libavcodec/cavsdec.c
+@@ -1765,12 +1765,23 @@
+         /* check for stuffing byte */
+         if (!align && (show_bits(gb, 8) == 0x80))
+             align = 8;
+-        if ((show_bits_long(gb, 24 + align) & 0xFFFFFF) != 0x000001)
++        peek = *gb;
++        skip_bits_long(&peek, align);
++        /* Some AVS+ broadcasts pad the first field with zero bytes. Only
++         * accept padding before the expected second-field slice header. */
++        if (h->profile == AV_PROFILE_CAVS_BROADCASTING && h->field &&
++            !h->field_mby && !h->aec_enable && h->height <= 2800 &&
++            show_bits_long(&peek, 24) == 0) {
++            while (get_bits_left(&peek) >= 32 && !show_bits_long(&peek, 24))
++                skip_bits(&peek, 8);
++            if (get_bits_left(&peek) < 32 ||
++                show_bits_long(&peek, 32) != 0x100U + h->mby)
++                return 0;
++        }
++        if (show_bits_long(&peek, 24) != 0x000001 ||
++            !is_start_code_offset(h, get_bits_count(&peek) >> 3))
+             return 0;
+-        if (!is_start_code_offset(h, (get_bits_count(gb) + align) >> 3))
+-            return 0;
+-        peek = *gb;
+-        skip_bits_long(&peek, 24 + align);
++        skip_bits_long(&peek, 24);
+         stc = get_bits(&peek, 8);
+         if (stc > (SLICE_MAX_START_CODE & 0xFF)) {
+             /* video_sequence() places extension_and_user_data(1) between

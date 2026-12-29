@@ -1,0 +1,45 @@
+# decoder_wasm
+
+[English](README.en.md)
+
+在浏览器和 Node.js 中使用 WebAssembly 解码 AVS+、AVS2、H.264、MPEG-2、AC-3 和 E-AC-3，并编码 AAC-LC。仓库提供按需加载的预编译模块和本地 MPEG-TS 播放器。
+
+## 快速开始
+
+安装 Node.js 22 或更高版本后，在项目根目录启动播放器。
+
+```bash
+npm run demo
+```
+
+打开[本地播放器](http://localhost:4173/demo/)，拖入 188 字节包长的 TS 文件，选择轨道后播放。文件在浏览器本地读取。
+
+AVS2 多线程需要跨源隔离，本地服务已启用。HEVC 播放依赖浏览器和系统的 MSE 支持，播放器可将 AC-3 / E-AC-3 实时转为立体声 AAC。
+
+## 性能
+
+以下数据在 Apple M4 上使用 Node.js 22.21.0 测得，仅统计编解码耗时。
+
+| 模块 | 测试素材 | 线程数 | WASM 吞吐 |
+| --- | --- | ---: | ---: |
+| AVS2 | 4K50 10-bit | 2 | 57.9 fps |
+| AVS2 | 4K50 10-bit | 4 | 80.1 fps |
+| AVS2 | 4K50 10-bit | 8 | 118.8 fps |
+| AVS+ | 1920×1080 | 1 | 87.3 fps |
+| H.264 | 1080i | 1 | 62.2 fps |
+| MPEG-2 | 720×576 | 1 | 2863.8 fps |
+| AC-3 / E-AC-3 | 48 kHz 5.1 | 1 | 661× / 676× 实时 |
+| AAC-LC 编码 | 48 kHz 立体声，192 kbps | 1 | 约 87× 实时 |
+
+[完整基准、模块体积与内存占用](docs/performance.md)
+
+## 文档
+
+- [播放器与部署](docs/player.md) · [编解码 API、TS 解复用与已知限制](docs/api.md)
+- [构建与发布](docs/build.md) · [测试与基准](docs/testing.md) · [项目结构与实现](docs/internals.md)
+
+## 许可与致谢
+
+[GPL-3.0-only](LICENSE) · [第三方许可与专利说明](THIRD_PARTY_NOTICES.md)
+
+项目最初由 DeepSeek V4.1 Flash 生成代码。GPT 6.3 Astra（OpenAI Codex）参与了后续代码审查、解码兼容性修复、测试和前端界面改版。

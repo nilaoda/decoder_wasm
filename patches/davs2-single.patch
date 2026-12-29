@@ -1,0 +1,127 @@
+--- a/source/davs2.h
++++ b/source/davs2.h
+@@ -193,4 +193,5 @@
+     /* additional parameters for version >= 16 */
+     int               disable_avx;    /* 1: disable; 0: default (autodetect) */
++    int               skip_non_reference; /* 0: full, 1: always, 2: 4K high frame rate */
+ } davs2_param_t;
+ 
+--- a/source/common/header.cc
++++ b/source/common/header.cc
+@@ -1402,4 +1402,18 @@
+         }
+ 
++        /* Even discarded pictures carry RPS removals for the next picture.
++         * Skip reconstruction only after applying and recording those updates. */
++        const int mode = mgr->param.skip_non_reference;
++        const davs2_seq_info_t *seq = &h->seq_info.head;
++        if (!h->rps.refered_by_others &&
++            (h->i_frame_type == AVS2_B_SLICE || h->i_frame_type == AVS2_P_SLICE ||
++             h->i_frame_type == AVS2_F_SLICE || h->i_frame_type == AVS2_S_SLICE) &&
++            (mode == 1 || (mode == 2 && seq->width * seq->height >= 6000000 &&
++                           seq->frame_rate >= 45))) {
++            davs2_thread_mutex_unlock(&mgr->mutex_mgr);
++            task_release_frames(h);
++            return 1;
++        }
++
+         /* clean old frames */
+         for (i = 0; i < mgr->dpbsize; i++) {
+@@ -1512,11 +1526,6 @@
+             }
+ 
+-            davs2_thread_mutex_unlock(&mgr->mutex_mgr);
+-
+-            /* wait for the output thread to release some frames */
+-            davs2_sleep_ms(1);
+-
+-            /* check it again */
+-            davs2_thread_mutex_lock(&mgr->mutex_mgr);
++            /* There is no parallel consumer in the synchronous build. */
++            goto fail;
+         }
+ 
+--- a/source/common/davs2.cc
++++ b/source/common/davs2.cc
+@@ -264,5 +264,5 @@
+  */
+ static
+-davs2_outpic_t *output_list_get_one_output_picture(davs2_mgr_t *mgr, int wait)
++davs2_outpic_t *output_list_get_one_output_picture(davs2_mgr_t *mgr)
+ {
+     davs2_outpic_t *pic   = NULL;
+@@ -287,36 +287,13 @@
+              * 如何保证输出顺序的有效性？需要在输出队列由多少帧时进行输出。
+              */
+-            if (frame->i_poc > mgr->outpics.output) {
+-                if (!wait) {
+-                    davs2_thread_mutex_unlock(&mgr->mutex_mgr);
+-                    return NULL;
+-                }
+-
+-                /* the end of the stream occurs */
+-                if (mgr->b_flushing &&
+-                    mgr->num_frames_in == mgr->num_frames_out + mgr->outpics.num_output_pic) {
+-                    mgr->outpics.output++;
+-                    continue;
+-                }
+-
+-                /* a future frame */
+-                int num_delayed_frames = 1;
+-
+-                pic = mgr->outpics.pics;
+-                while (pic->next != NULL) {
+-                    num_delayed_frames++;
+-                    pic = pic->next;
+-                }
+-
+-                if (num_delayed_frames < 8) {
+-                    /* keep waiting */
+-                    davs2_thread_mutex_unlock(&mgr->mutex_mgr);
+-                    davs2_sleep_ms(1);
+-                    davs2_thread_mutex_lock(&mgr->mutex_mgr);
+-                    continue;
+-                }
++            /* Future pictures have POC >= next COI - picture_reorder_delay.
++             * Once the head is due, any holes before it are skipped pictures.
++             * A synchronous decoder cannot wait for another output thread. */
++            const int coi = mgr->i_prev_coi + mgr->i_tr_wrap_cnt * AVS2_COI_CYCLE;
++            if (!mgr->b_flushing && frame->i_poc > mgr->outpics.output &&
++                frame->i_poc > coi - mgr->seq_info.picture_reorder_delay) {
++                davs2_thread_mutex_unlock(&mgr->mutex_mgr);
++                return NULL;
+             }
+-
+-            /* 目前输出队列的最小POC与已输出的POC之间间隔较大，将输出POC提前到当前最小POC */
+             davs2_log(mgr, DAVS2_LOG_WARNING, "Advance to discontinuous POC: %d\n", frame->i_poc);
+             mgr->outpics.output = frame->i_poc;
+@@ -337,26 +314,7 @@
+ {
+     davs2_outpic_t *pic   = NULL;
+-    int b_wait_new_frame = mgr->num_frames_in + mgr->num_decoders - mgr->num_frames_out > 8 + mgr->num_aec_thread;
+-    int wait_for_output = is_flush || b_wait_new_frame;
+-
+-    while (mgr->num_frames_in > mgr->num_frames_out) { /* no more output */
+-        if (mgr->new_sps) {
+-            memcpy(headerset, &mgr->seq_info.head, sizeof(davs2_seq_info_t));
+-            mgr->new_sps = FALSE; /* set flag */
+-            out_frame->magic = NULL;
+-            return DAVS2_GOT_HEADER;
+-        }
+-
+-        /* check for the next frame */
+-        pic = output_list_get_one_output_picture(mgr, wait_for_output);
+-
+-        if (pic != NULL) {
+-            break;
+-        }
+-        if (!wait_for_output) {
+-            return DAVS2_DEFAULT;
+-        }
+-        davs2_sleep_ms(1);
+-    }
++    UNUSED_PARAMETER(is_flush);
++    if (mgr->num_frames_in > mgr->num_frames_out && !mgr->new_sps)
++        pic = output_list_get_one_output_picture(mgr);
+ 
+     if (pic == NULL) {
