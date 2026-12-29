@@ -28,8 +28,8 @@ Codec throughput on Apple M4 with Node.js 22.21.0. Browser playback also involve
 | AVS2 | 4K50 10-bit | 4 | 80.1 fps |
 | AVS2 | 4K50 10-bit | 8 | 118.8 fps |
 | AVS+ | 1920×1080 | 1 | 87.3 fps |
-| H.264 | 1080i | 1 | 62.2 fps |
-| MPEG-2 | 720×576 | 1 | 2863.8 fps |
+| H.264 | 1920×1080 | 1 | 62.2 fps |
+| MPEG-2 | 1920×1080 | 1 | 274.3 fps |
 | AC-3 / E-AC-3 | 48 kHz 5.1 | 1 | 661× / 676× real time |
 | AAC-LC encoding | 48 kHz stereo, 192 kbps | 1 | ~87× real time |
 
