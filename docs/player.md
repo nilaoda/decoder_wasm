@@ -10,6 +10,8 @@ npm run demo
 
 打开终端显示的播放器地址（默认 `http://localhost:4173/demo/`），拖入自己的 188 字节包长 MPEG-TS 文件，选择音视频轨道并点击播放按钮。文件在浏览器本地读取。端口被占用时可运行 `PORT=4174 npm run demo`。
 
+在 iPhone 或 iPad 上，点「打开文件」并选择「选取文件」，从「文件」中打开 TS 录像。播放器会读取文件内容识别轨道。
+
 使用 `npm run demo` 打开播放器后，可按节目选择音视频轨道。播放 AVS+、AVS2 或 MPEG-2 时选择 WASM，播放 HEVC 时选择 mpegts.js。H.264 可以切换两种引擎。WASM 可直接解码 AAC 和 MPEG Audio，H.264 搭配 AAC 时默认使用 mpegts.js。
 
 - 在「解码设置」选择引擎和轨道，在「媒体信息」查看文件参数和全部轨道。解码后会显示分辨率、位深、音频采样率等可用信息。

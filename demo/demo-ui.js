@@ -207,6 +207,11 @@ export function renderAudioBenchmarkResult(result) {
 }
 
 export function bindDropZone(handleFileSelected) {
+  // iOS Files can classify .ts as source code. iPadOS may identify as a Mac.
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  if (isIOS) dom.fileInput.removeAttribute('accept')
+
   const open = () => dom.fileInput.click()
   for (const button of document.querySelectorAll('[data-open]')) button.onclick = open
   dom.dropZone.onclick = (event) => {

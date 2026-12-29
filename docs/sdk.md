@@ -2,6 +2,16 @@
 
 将精简包解压到应用的 `public/` 下，保留 `decoder-wasm/index.js`、`player/`、`src/` 和 `dist/` 的相对位置。仓库开发环境可直接从 `./player/index.js` 导入。宿主提供播放器控件、鉴权、重连策略和 MSE 引擎，SDK 按需加载编解码器。
 
+## 通过 npm 安装 GitHub Release
+
+直接安装指定版本的 SDK 精简包：
+
+```bash
+npm install https://github.com/nilaoda/decoder_wasm/releases/download/v0.2.1/decoder-wasm-sdk-0.2.1.tar.gz
+```
+
+安装后可使用 `import { createPlayer } from 'decoder-wasm'`。网页项目使用打包工具时，需确保 Worker 和 WASM 文件能按原相对路径加载。也可以将 `node_modules/decoder-wasm/` 整个目录复制到 `public/decoder-wasm/`，按下方示例从静态目录导入。
+
 ## 直播和录像
 
 ```js
