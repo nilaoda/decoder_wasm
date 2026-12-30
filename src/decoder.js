@@ -104,9 +104,9 @@ export async function loadDecoder(codec, { moduleOptions = {}, singleThread = fa
     return {
       module: loaded.module,
       singleThread: useSingle,
-      createDecoder({ copyAvs2Frame } = {}) {
+      createDecoder({ copyAvs2Frame, threads = options.threads } = {}) {
         try {
-          const decoder = loaded.createDecoder({ ...options, copyFrames: !copyAvs2Frame })
+          const decoder = loaded.createDecoder({ ...options, threads, copyFrames: !copyAvs2Frame })
           return wrapDecoder(codec, decoder, copyAvs2Frame)
         } catch (cause) {
           throw new DecoderError(codec, 'create', cause)

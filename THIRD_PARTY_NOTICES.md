@@ -54,6 +54,7 @@ The same FFmpeg n9.0.2 source and LGPL-2.1-or-later terms apply to the following
   - `aarch64/0002..0009`: AArch64 NEON 10-bit primitives (declared GPL-3.0 in `aarch64/README.md`)
 - License: davs2 is GPL-2.0-or-later; combined with GPL-3.0 FFmpegSharedLibraries NEON patches, treat the AVS2 WASM module as GPL-3.0 for distribution. See `LICENSES/COPYING.GPLv2`, `LICENSES/COPYING.GPLv3`.
 - Project WASM modification: `patches/davs2-wasm.patch` (WASM portability, single-thread fallback, `__EMSCRIPTEN__` CPU/threads hooks, NEON intra dispatch placement fix)
+- Buffer allocation: `patches/davs2-dpb.patch` tracks initialized pictures and reports allocation failures.
 - Single-thread modification: `patches/davs2-single.patch` preserves reference-list updates for skipped pictures and drains reordered frames without waiting for a separate thread.
 - Built with Emscripten (`-msimd128 -pthread -DARCH_AARCH64=1`) and linked statically into `dist/avs2_decoder.wasm.gz`; a single-thread no-pthread variant (`--disable-thread --enable-lto` without `-pthread`) is linked into `dist/avs2_single_decoder.wasm.gz`; both use the SIMDe NEON shim (MIT, bundled with Emscripten) for wasm SIMD.
 

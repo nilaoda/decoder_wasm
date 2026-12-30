@@ -1,0 +1,115 @@
+diff --git a/source/davs2.h b/source/davs2.h
+--- a/source/davs2.h
++++ b/source/davs2.h
+@@ -108,4 +108,5 @@
+  */
+ enum davs2_ret_e {
++    DAVS2_DPB_ALLOC_FAILED = -3,
+     DAVS2_ERROR       = -1,   /* Decoding error occurs */
+     DAVS2_DEFAULT     = 0,    /* Decoding but no output */
+diff --git a/source/common/header.cc b/source/common/header.cc
+--- a/source/common/header.cc
++++ b/source/common/header.cc
+@@ -955,4 +955,5 @@
+     davs2_free(mgr->dpb);
+     mgr->dpb = NULL;
++    mgr->dpbsize = 0;
+ }
+ 
+@@ -968,9 +969,9 @@
+     int i;
+ 
+-    mgr->dpbsize = mgr->num_decoders + seq->picture_reorder_delay + AVS2_MAX_REFS;
+-
+-    mem_size = mgr->dpbsize * sizeof(davs2_frame_t *)
+-        + davs2_frame_get_size(seq->i_enc_width, seq->i_enc_height, seq->head.chroma_format, 1) * mgr->dpbsize
+-        + CACHE_LINE_SIZE * (mgr->dpbsize + 2);
++    const int capacity = mgr->num_decoders + seq->picture_reorder_delay + AVS2_MAX_REFS;
++
++    mem_size = capacity * sizeof(davs2_frame_t *)
++        + davs2_frame_get_size(seq->i_enc_width, seq->i_enc_height, seq->head.chroma_format, 1) * capacity
++        + CACHE_LINE_SIZE * (capacity + 2);
+ 
+     mem_ptr = (uint8_t *)davs2_malloc(mem_size);
+@@ -980,14 +981,17 @@
+ 
+     mgr->dpb = (davs2_frame_t **)mem_ptr;
+-    mem_ptr += mgr->dpbsize * sizeof(davs2_frame_t *);
++    mem_ptr += capacity * sizeof(davs2_frame_t *);
+     ALIGN_POINTER(mem_ptr);
+ 
+-    for (i = 0; i < mgr->dpbsize; i++) {
++    /* Only initialized frames may be visited by destroy_dpb. */
++    for (i = 0; i < capacity; i++) {
+         mgr->dpb[i] = davs2_frame_new(seq->i_enc_width, seq->i_enc_height, seq->head.chroma_format, &mem_ptr, 1);
+         ALIGN_POINTER(mem_ptr);
+ 
+         if (mgr->dpb[i] == NULL) {
++            destroy_dpb(mgr);
+             return -1;
+         }
++        mgr->dpbsize++;
+     }
+ 
+@@ -1607,5 +1611,5 @@
+             /* update the task manager */
+             if (task_set_sequence_head(h->task_info.taskmgr, &new_seq) < 0) {
+-                return -1;
++                return DAVS2_DPB_ALLOC_FAILED;
+             }
+ 
+@@ -1621,5 +1625,5 @@
+                 }
+                 if (ret > 0 && task_set_sequence_head(h->task_info.taskmgr, &new_seq) < 0) {
+-                    return -1;
++                    return DAVS2_DPB_ALLOC_FAILED;
+                 }
+             } else {
+diff --git a/source/common/frame.cc b/source/common/frame.cc
+--- a/source/common/frame.cc
++++ b/source/common/frame.cc
+@@ -345,6 +345,7 @@
+ 
+ fail:
+-    if (mem_ptr) {
+-        davs2_free(mem_ptr);
++    /* The caller owns the backing block for DPB frames. */
++    if (mem_base == NULL && mem_ptr) {
++        davs2_free(frame);
+     }
+ 
+diff --git a/source/common/davs2.cc b/source/common/davs2.cc
+--- a/source/common/davs2.cc
++++ b/source/common/davs2.cc
+@@ -642,5 +642,6 @@
+ 
+     /* (2) parse header */
+-    if (parse_header(h, &es_unit->bs) == 0) {
++    const int status = parse_header(h, &es_unit->bs);
++    if (status == 0) {
+         h->p_bs = &es_unit->bs;
+         /* prepare the reference list and the reconstruction buffer */
+@@ -665,5 +666,5 @@
+     }
+ 
+-    return b_wait_output;
++    return status == DAVS2_DPB_ALLOC_FAILED ? status : b_wait_output;
+ }
+ 
+@@ -720,5 +721,7 @@
+ 
+     /* decode one frame */
+-    mgr->num_frames_to_output += decoder_decode_es_unit(mgr, es_unit);
++    const int output = decoder_decode_es_unit(mgr, es_unit);
++    if (output < 0) return output;
++    mgr->num_frames_to_output += output;
+ 
+ #if DAVS2_TRACE_API
+@@ -792,5 +795,6 @@
+         mgr->es_unit = NULL;
+         es_unit->len = bs_dispose_pseudo_code(es_unit->data, es_unit->data, es_unit->len);
+-        decoder_decode_es_unit(mgr, es_unit);
++        const int output = decoder_decode_es_unit(mgr, es_unit);
++        if (output < 0) return output;
+     }
+ 

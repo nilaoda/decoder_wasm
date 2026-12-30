@@ -81,7 +81,7 @@ EMSCRIPTEN_KEEPALIVE int avs2w_send(Avs2WasmDecoder *d, int size, double pts)
     packet.pts = (int64_t)pts;
     packet.dts = (int64_t)pts;
     ret = davs2_decoder_send_packet(d->decoder, &packet);
-    return ret == DAVS2_ERROR ? -1 : 0;
+    return ret < 0 ? ret : 0;
 }
 
 EMSCRIPTEN_KEEPALIVE int avs2w_receive(Avs2WasmDecoder *d)
@@ -115,6 +115,7 @@ EMSCRIPTEN_KEEPALIVE int avs2w_flush(Avs2WasmDecoder *d)
     if (d->has_pic) return -2;
     for (;;) {
         int ret = davs2_decoder_flush(d->decoder, &d->seq, &d->pic);
+        if (ret == DAVS2_DPB_ALLOC_FAILED) return ret;
         if (ret == DAVS2_GOT_HEADER) {
             d->width = (int)d->seq.width;
             d->height = (int)d->seq.height;

@@ -76,6 +76,7 @@ patches/
   ffmpeg-cavs-field-padding.patch  AVS+ 第二场切片前的零填充兼容
   davs2-single.patch    单线程参考帧管理与非阻塞输出
   davs2-wasm.patch      davs2 的 WASM 移植、NEON dispatch 修复与内存/输出优化
+  davs2-dpb.patch       DPB 分配失败时回收已初始化的帧并向调用方报告错误
 .github/workflows/pages.yml  构建并部署 demo 到 GitHub Pages
 LICENSES/               第三方许可文本（LGPL-2.1 / GPL-2.0 / GPL-3.0 / Emscripten MIT+UIUC）
 ```

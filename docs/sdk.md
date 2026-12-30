@@ -37,6 +37,7 @@ async function start(url, live) {
 在用户点击时调用 `start(url, true)` 播放连续 HTTP MPEG-TS，或调用 `start(url, false)` 播放录像。输入还可以是本地 File、Blob、ReadableStream 或带有 `size` 和异步 `readRange(start, end, signal)` 方法的对象。字节范围包含起点，不含终点。传入 URL 时可通过 `headers` 添加请求头。跨域录像服务需要支持 HTTP 206 和 CORS，并向脚本公开 `Content-Range`。普通 HTTP 直播可以没有 Content-Length。
 
 - AVS2 默认使用 `threads: 'auto'`。浏览器报告 1、2–4、5–7、8–11、12 个及以上逻辑处理器时，分别选用 1、2、4、6、8 线程。可传入 1–8 手动指定。缺少跨源隔离或共享内存时回退到单线程。
+- AVS2 多线程播放在首次出画前若无法分配解码帧缓冲区，超过 2 线程时自动降到 2 线程重试一次。成功后 `onWarning` 返回 `avs2-memory-fallback` 和实际线程数 `threads`。若仍无法分配，`onError` 的错误码为 `AVS2_DPB_ALLOC_FAILED`。
 - `onStats` 的 `frameCopyMs` 表示 AVS2 多线程每帧平均画面复制耗时，`renderSubmitMs` 表示每次 WebGL 纹理上传和绘制提交的平均耗时，单位均为毫秒，无相应数据时为 `null`。GPU 异步执行时间另计。
 - 支持 Audio Session API 且宿主使用 `auto` 时，播放器为有音轨的 Web Audio 播放请求 `playback`，最后一个实例停止或结束时恢复 `auto`。宿主显式设置的其他会话类型优先。
 - `player.pause()` 暂停，`await player.play()` 继续。音量范围为 0 到 1，静音使用 `setMuted(true)`。

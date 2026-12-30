@@ -22,7 +22,7 @@ npm run setup
 1. 克隆 FFmpeg `n9.0.2` 到 `ffmpeg-9.0.2`（用于 AC-3/E-AC-3、MPEG-2）；
 2. 拉取 FFmpeg master 固定提交 `d65878e7c9faa64797dcbed7d0a9ba478ac559fe` 到 `ffmpeg-master`，应用 `patches/ffmpeg-cavs-field-padding.patch` 兼容 AVS+ 两场之间的零字节填充；
 3. 从 `nilaoda/FFmpegSharedLibraries` 固定提交 `6fba3b31` 稀疏检出 `patches/davs2-10bit` 目录；
-4. 拉取 `xatabhk/davs2-10bit` 固定提交 `21d64c8f` 到 `davs2-10bit`，复制为 `davs2-avs2` 后依次应用 base 补丁（0001/0002/0004/0005/0006）、`aarch64/000*.patch` 与项目内的 `patches/davs2-wasm.patch`。
+4. 拉取 `xatabhk/davs2-10bit` 固定提交 `21d64c8f` 到 `davs2-10bit`，复制为 `davs2-avs2` 后依次应用 base 补丁（0001/0002/0004/0005/0006）、`aarch64/000*.patch` 与项目内的 `patches/davs2-wasm.patch`、`patches/davs2-dpb.patch`。
 
 需要联网；重复执行会重新拉取并覆盖这些目录（不会触碰本仓库源码）。
 

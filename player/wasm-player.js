@@ -502,6 +502,11 @@ export class WasmPlayer {
               const { generation, result } = pending.shift()
               const response = await result
               if (!response || session.stopped || generation !== session.generation) continue
+              if (threaded && response.threads && response.threads !== session.threads) {
+                session.threads = response.threads
+                this.onWarning?.({ code: 'avs2-memory-fallback', threads: response.threads })
+                if (session.stopped) return
+              }
               session.videoBytes = response.heapBytes
               session.intervalFrames += response.frames.length
               session.intervalDecodeMs += response.decodeMs

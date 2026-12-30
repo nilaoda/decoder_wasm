@@ -888,8 +888,12 @@ function handleWasmError(error) {
   playbackEngine = null
   activeWasmInfo = null
   resetPlaybackUi()
-  showStagePlaceholder(`播放失败：${error.message || String(error)}`)
-  setPlaybackStatus(`播放失败：${error.message || String(error)}`, 'error')
+  updatePlayerInfo()
+  const message = error.code === 'AVS2_DPB_ALLOC_FAILED'
+    ? 'AVS2 解码内存不足，请关闭其他播放页面或刷新后重试'
+    : `播放失败：${error.message || String(error)}`
+  showStagePlaceholder(message)
+  setPlaybackStatus(message, 'error')
 }
 
 async function startWasmPlayback(options = {}) {
@@ -957,6 +961,11 @@ async function startWasmPlayback(options = {}) {
   const player = new WasmPlayer({
     onLoading: showWasmLoading,
     onWarning(event) {
+      if (event.code === 'avs2-memory-fallback' && activeWasmInfo) {
+        activeWasmInfo.threads = event.threads
+        activeWasmInfo.avs2Label = `${event.threads} 线程（内存回退）`
+        setPlaybackStatus(`AVS2 内存不足，已降至 ${event.threads} 线程播放`)
+      }
       if (event.code === 'audio-unavailable' && activeWasmInfo) {
         activeWasmInfo.audioCodec = null
         dom.audioRoute.textContent = '音频解码器加载失败，已切换为静音播放。'

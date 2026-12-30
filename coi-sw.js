@@ -1,5 +1,5 @@
 // Keep this worker at the project root so it controls demo/, src/ and dist/.
-const revision = '4'
+const revision = '10'
 const scope = self.registration.scope
 const cachePrefix = `decoder-wasm:${scope}:`
 const cacheName = cachePrefix + revision
@@ -20,7 +20,7 @@ const files = [
   ].map(name => `player/${name}.js`),
   ...[
     'audio-decoder', 'aac-encoder', 'ac3-decoder', 'audio-frames', 'avs-plus-decoder', 'avs2-decoder',
-    'avs2-single-decoder', 'avs2-reference-filter', 'avs2-refresh', 'decoder',
+    'avs2-single-decoder', 'avs2-frames', 'avs2-reference-filter', 'avs2-refresh', 'decoder',
     'h264-decoder', 'mpeg2-decoder', 'ts-demuxer', 'wasm-loader',
   ].map(name => `src/${name}.js`),
   ...codecs.flatMap(name => [`dist/${name}.js`, `dist/${name}.wasm.gz`]),

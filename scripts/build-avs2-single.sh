@@ -39,8 +39,9 @@ if [ ! -f "$DAVS2_SRC/source/davs2.h" ] || [ ! -f "$DAVS2_SRC/build/linux/config
 fi
 if ! grep -q "__EMSCRIPTEN__" "$DAVS2_SRC/source/common/osdep.h" ||
    ! grep -q "can_advance_past_skipped" "$DAVS2_SRC/source/common/davs2.cc" ||
+   ! grep -q "DAVS2_DPB_ALLOC_FAILED" "$DAVS2_SRC/source/davs2.h" ||
    ! grep -q "interpolate_2d_wasm" "$DAVS2_SRC/source/common/mc.cc"; then
-  echo "DAVS2_SRC needs the latest WASM patches. Run 'npm run setup' or apply patches/davs2-wasm.patch" >&2
+  echo "DAVS2_SRC needs the latest WASM patches. Run 'npm run setup' or apply patches/davs2-wasm.patch and patches/davs2-dpb.patch" >&2
   echo "after the FFmpegSharedLibraries davs2-10bit patches (see README)." >&2
   exit 1
 fi
@@ -48,7 +49,7 @@ fi
 DAVS2_SRC="$(cd "$DAVS2_SRC" && pwd)"
 # These shared sources are copied as-is before applying the single-thread patch.
 if [ "$DAVS2_SINGLE_SRC" = "$WORK_DIR/davs2-avs2-single" ]; then
-  for file in common.h mc.cc deblock.cc davs2.cc decoder.cc; do
+  for file in common.h mc.cc deblock.cc davs2.cc decoder.cc frame.cc; do
     if [ -f "$DAVS2_SINGLE_SRC/source/common/$file" ] &&
        ! cmp -s "$DAVS2_SRC/source/common/$file" "$DAVS2_SINGLE_SRC/source/common/$file"; then
       FORCE_REBUILD=1
@@ -98,6 +99,7 @@ em++ "$ROOT/src/avs2_wasm.cpp" \
   -sENVIRONMENT=node,web,worker \
   -sFILESYSTEM=0 \
   -sALLOW_MEMORY_GROWTH=1 \
+  -sMEMORY_GROWTH_GEOMETRIC_CAP=16MB \
   -sINITIAL_MEMORY=64MB \
   -sMAXIMUM_MEMORY=3072MB \
   -sSTACK_SIZE=2MB \

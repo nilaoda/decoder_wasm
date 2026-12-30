@@ -48,6 +48,27 @@ test('AVS2 retains the PES timestamp when a sequence end precedes the next heade
   assert.deepEqual(timestamps, [90000, 92880, 95760])
 })
 
+test('AVS2 can close after DPB allocation fails', {
+  skip: !fs.existsSync(ES_PATH) && 'set AVS2_ES or run npm run fixtures',
+}, async t => {
+  const frames = splitAvs2Frames(fs.readFileSync(ES_PATH)).slice(0, 6)
+  const filter = new Avs2ReferenceFilter('never')
+  for (const frame of frames) filter.shouldKeep(frame)
+  const seq = filter.sequence
+  if (!seq || seq.width * seq.height < 6_000_000) return t.skip('requires a 4K sequence header')
+  const decoder = await createAvs2Decoder({ threads: 4 })
+  t.after(() => decoder.close())
+  const grow = WebAssembly.Memory.prototype.grow
+  t.mock.method(WebAssembly.Memory.prototype, 'grow', function (pages) {
+    if (pages > 1024) throw new RangeError('Simulated memory pressure')
+    return grow.call(this, pages)
+  })
+  assert.throws(() => {
+    for (const frame of frames) decoder.send(frame)
+  }, { code: 'AVS2_DPB_ALLOC_FAILED' })
+  decoder.close()
+})
+
 test('AVS2 WASM (SIMD + pthreads) decodes AVS2 frames consistently', { skip: !fs.existsSync(ES_PATH) && 'set AVS2_ES or run npm run fixtures' }, async () => {
   const frames = splitAvs2Frames(fs.readFileSync(ES_PATH)).slice(0, 6)
   assert.ok(frames.length > 0)

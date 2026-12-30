@@ -45,7 +45,10 @@ function copyPicture(frame) {
 
 function ensureDecoder() {
   if (!decoder) {
-    decoder = loaded.createDecoder({ copyAvs2Frame: state.pooled ? copyPicture : undefined })
+    decoder = loaded.createDecoder({
+      threads: state.threads,
+      copyAvs2Frame: state.pooled ? copyPicture : undefined,
+    })
   }
   return decoder
 }
@@ -152,6 +155,7 @@ async function handleInit(msg) {
   loaded = await loadDecoder(msg.kind, msg.options)
   state = {
     kind: msg.kind,
+    threads: msg.options?.threads,
     singleThread: loaded.singleThread,
     pooled: msg.kind === 'avs2' && !loaded.singleThread,
   }
@@ -175,6 +179,26 @@ function decodePacket(activeDecoder, item) {
   }
 }
 
+function decodeAvs2Start(activeDecoder, msg) {
+  // davs2 buffers one access unit. Keep that packet until the first output
+  // so a failed DPB allocation can be retried with a smaller worker pool.
+  let frames
+  try {
+    frames = decodePacket(activeDecoder, msg)
+  } catch (error) {
+    if (error.code !== 'AVS2_DPB_ALLOC_FAILED' || !state.previousPacket) throw error
+    closeDecoder()
+    state.threads = 2
+    const retry = ensureDecoder()
+    decodePacket(retry, state.previousPacket)
+    state.previousPacket = null
+    return decodePacket(retry, msg)
+  }
+  state.hasOutput = frames.length > 0
+  state.previousPacket = state.hasOutput ? null : { data: msg.data, pts: msg.pts }
+  return frames
+}
+
 function handleFrames(msg) {
   if (!state) throw new Error('Decoder worker is not initialized')
   if (msg.recycled) recycle(msg.recycled)
@@ -182,9 +206,13 @@ function handleFrames(msg) {
   const activeDecoder = ensureDecoder()
   const started = performance.now()
   state.invalidAudio = null
-  const frames = msg.type === 'flush'
-    ? activeDecoder.flush()
-    : decodePacket(activeDecoder, msg)
+  let frames
+  if (msg.type === 'flush') frames = activeDecoder.flush()
+  else if (state.pooled && state.threads > 2 && !state.hasOutput) {
+    frames = decodeAvs2Start(activeDecoder, msg)
+  } else {
+    frames = decodePacket(activeDecoder, msg)
+  }
   const heapBytes = loaded.module.HEAPU8.byteLength
   if (audioCodecs.includes(state.kind)) {
     const serialized = serializeAudioFrame(frames[0], frames[0]?.pts)
@@ -198,7 +226,11 @@ function handleFrames(msg) {
   }
   const serialize = state.kind === 'avs2' ? serializeAvs2Frame : serializeYuv420Frame
   const result = collectFrames(frames, serialize)
-  return { ...result, heapBytes, copyMs: state.pooled ? copyMs : null, decodeMs: performance.now() - started }
+  return {
+    ...result, heapBytes, threads: state.threads,
+    copyMs: state.pooled ? copyMs : null,
+    decodeMs: performance.now() - started,
+  }
 }
 
 function measureRawAvs2(items) {
@@ -296,6 +328,8 @@ async function processMessage(msg) {
       response = handleBenchmark(msg)
     } else if (msg.type === 'reset') {
       closeDecoder()
+      state.previousPacket = null
+      state.hasOutput = false
       response = {}
     } else if (msg.type === 'close') {
       closeDecoder()

@@ -211,7 +211,7 @@ export interface PlayerOptions extends PlayOptions {
   onStateChange?(state: MediaInfo & { status: 'loading' | 'playing' | 'paused' | 'ended' }): void
   onMediaInfo?(info: MediaInfo): void
   onStats?(stats: PlayerStats): void
-  onWarning?(event: { code: string; error?: Error; track?: Track }): void
+  onWarning?(event: { code: string; error?: Error; track?: Track; threads?: number }): void
   onError?(error: Error): void
 }
 export class UnknownDurationError extends Error {

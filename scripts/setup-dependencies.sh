@@ -79,6 +79,7 @@ for patch_file in "$DAVS2_PATCHES"/aarch64/000*.patch; do
   apply_patch "$DAVS2_PATCHED_DIR" "$patch_file"
 done
 apply_patch "$DAVS2_PATCHED_DIR" "$ROOT/patches/davs2-wasm.patch"
+apply_patch "$DAVS2_PATCHED_DIR" "$ROOT/patches/davs2-dpb.patch"
 # davs2 embeds the wall clock in its version banner. Identify the source
 # revision instead so identical builds do not differ by build time.
 revision="$(git -C "$DAVS2_BASE_DIR" rev-parse --short=12 HEAD)"

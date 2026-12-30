@@ -1,4 +1,5 @@
 import createAvs2DecoderModule from '../dist/avs2_decoder.js'
+import { dpbAllocationError } from './avs2-frames.js'
 import { loadGzippedModule } from './wasm-loader.js'
 
 function toUint8Array(data) {
@@ -85,6 +86,7 @@ export class Avs2Decoder {
       }
     }
     const ret = this.module._avs2w_send(this.handle, bytes.byteLength, pts)
+    if (ret === -3) throw dpbAllocationError()
     if (ret < 0) {
       throw new Error(`Failed to queue AVS2 frame (${ret})`)
     }
@@ -116,6 +118,7 @@ export class Avs2Decoder {
     if (ret === 0) {
       return null
     }
+    if (ret === -3) throw dpbAllocationError()
     if (ret < 0) {
       throw new Error(`AVS2 flush failed (${ret})`)
     }

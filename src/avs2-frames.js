@@ -1,3 +1,9 @@
+export function dpbAllocationError() {
+  const error = new Error('Insufficient memory for the AVS2 decoded picture buffer')
+  error.code = 'AVS2_DPB_ALLOC_FAILED'
+  return error
+}
+
 // Splits a raw AVS2 elementary stream into access units for Avs2Decoder.send().
 // Follows the frame-end scan used by FFmpeg's AVS2 parser: a new picture starts
 // at 0xB3 (intra) / 0xB6 (inter), and the previous picture ends at the next
