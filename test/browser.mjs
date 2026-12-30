@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { createServer } from 'node:http'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
 import { buildTs } from './ts-builder.mjs'
@@ -30,6 +31,74 @@ async function openDemo(t, options) {
   const page = await browser.newPage(options)
   page.setDefaultTimeout(10000)
   return { page, url }
+}
+
+async function startLiveServer(t, ts, { duration, dropAfterMs = 0, dropFrom = 1, dropCount = 0 } = {}) {
+  const data = Buffer.from(ts)
+  const usable = Math.floor(data.length / 188) * 188
+  const bitrate = usable / duration
+  let requests = 0
+  const server = createServer((req, res) => {
+    requests++
+    const connection = requests
+    res.writeHead(200, {
+      'Content-Type': 'video/mp2t',
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+    })
+    let position = 0
+    let sent = 0
+    const startedAt = Date.now()
+    let stopped = false
+    let timer = null
+    let dropTimer = null
+    const close = () => {
+      stopped = true
+      if (timer) clearTimeout(timer)
+      if (dropTimer) clearTimeout(dropTimer)
+    }
+    res.on('close', close)
+    if (dropAfterMs > 0 && connection >= dropFrom
+      && (dropCount === 0 || connection < dropFrom + dropCount)) {
+      dropTimer = setTimeout(() => {
+        close()
+        res.destroy()
+      }, dropAfterMs)
+    }
+    const chunkSize = Math.max(188, Math.floor((bitrate * 0.03) / 188) * 188)
+    function pump() {
+      if (stopped || res.destroyed) return
+      if (sent > 0) {
+        const wait = startedAt + (sent / bitrate) * 1000 - Date.now()
+        if (wait > 2) {
+          timer = setTimeout(pump, wait)
+          return
+        }
+      }
+      const length = Math.min(chunkSize, usable - position)
+      const chunk = data.subarray(position, position + length)
+      position = (position + length) % usable
+      sent += length
+      if (!res.write(chunk)) {
+        res.once('drain', pump)
+        return
+      }
+      timer = setTimeout(pump, 0)
+    }
+    pump()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  return {
+    url: `http://127.0.0.1:${server.address().port}/live.ts`,
+    get requests() {
+      return requests
+    },
+  }
 }
 
 test('Offline WASM playback renders video, seeks, stops and releases its workers', { timeout: 45000 }, async (t) => {
@@ -374,4 +443,117 @@ test('MSE lazy loading preserves AAC timestamps across automatic range resumes',
   assert.equal(result.ranges, 1)
   assert.ok(result.time >= 11.9)
   assert.ok(result.frames >= 560 && result.continuous)
+})
+
+test('Live WASM stream probes and plays on one connection, reconnects and stops cleanly', { timeout: 60000 }, async (t) => {
+  const ts = execFileSync(process.env.FFMPEG_BIN || 'ffmpeg', [
+    '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=25',
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+    '-t', '6', '-c:v', 'mpeg2video', '-g', '12', '-c:a', 'ac3', '-f', 'mpegts', 'pipe:1',
+  ], { maxBuffer: 4 * 1024 * 1024 })
+  const live = await startLiveServer(t, ts, { duration: 6, dropAfterMs: 3500, dropCount: 1 })
+  const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto(url)
+  await page.evaluate(() => {
+    window.__statuses = []
+    const node = document.querySelector('#playbackStatus')
+    new MutationObserver(() => window.__statuses.push(node.textContent))
+      .observe(node, { childList: true, characterData: true, subtree: true })
+  })
+  await page.click('#dropZone [data-open-live]')
+  await page.waitForFunction(() => document.querySelector('#streamDialog').open)
+  await page.fill('#streamUrlInput', `${live.url}?token=LIVE_SECRET`)
+  await page.press('#streamUrlInput', 'Enter')
+  await page.waitForFunction(() => !document.querySelector('#streamDialog').open)
+  await page.waitForFunction(() => document.querySelector('#playerOverlay').textContent.includes('160×120'))
+  await page.waitForFunction(() => document.querySelector('#playbackStatus').textContent.includes('播放中'))
+  assert.equal(live.requests, 1)
+  const ui = await page.evaluate(() => ({
+    title: document.querySelector('#dropTitle').textContent,
+    secretVisible: document.body.innerText.includes('LIVE_SECRET'),
+    badgeState: document.querySelector('#liveBadge').dataset.state,
+    badgeHidden: document.querySelector('#liveBadge').hidden,
+    timeline: getComputedStyle(document.querySelector('.timeline')).display,
+    liveMetricsHidden: document.querySelector('#liveReadings').hidden,
+    liveMode: document.body.classList.contains('live-mode'),
+  }))
+  assert.equal(ui.title.includes('LIVE_SECRET'), false)
+  assert.equal(ui.title.includes('token=***'), true)
+  assert.equal(ui.secretVisible, false)
+  assert.equal(ui.badgeState, 'live')
+  assert.equal(ui.badgeHidden, false)
+  assert.equal(ui.timeline, 'none')
+  assert.equal(ui.liveMetricsHidden, false)
+  assert.equal(ui.liveMode, true)
+  await page.waitForFunction(() => window.__statuses.some(text => text.includes('重连')), null, { timeout: 10000 })
+  await page.waitForFunction(() => {
+    const text = document.querySelector('#playbackStatus').textContent
+    const match = /渲染 (\d+)/.exec(document.querySelector('#playerInfo').textContent)
+    return text.includes('播放中') && match && Number(match[1]) > 30
+  }, null, { timeout: 20000 })
+  assert.ok(live.requests >= 2)
+  const closed = page.workers().map(worker => once(worker, 'close'))
+  await page.click('#btnStop')
+  await Promise.all(closed)
+  await page.waitForFunction(() => document.querySelector('#playbackStatus').textContent === '已停止')
+  const requests = live.requests
+  await page.waitForTimeout(800)
+  assert.equal(live.requests, requests)
+  assert.equal(page.workers().length, 0)
+  assert.equal(await page.evaluate(() => document.querySelector('#liveReadings').hidden), true)
+  assert.deepEqual(errors, [])
+})
+
+test('Live MSE remux stream reconnects with a fresh session and keeps AAC audio', { timeout: 60000 }, async (t) => {
+  const ffmpeg = process.env.FFMPEG_BIN || 'ffmpeg'
+  const encoders = execFileSync(ffmpeg, ['-hide_banner', '-encoders'], { encoding: 'utf8' })
+  if (!encoders.includes('libx264')) return t.skip('requires FFmpeg with libx264')
+  const ts = execFileSync(ffmpeg, [
+    '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25',
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+    '-t', '6', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '25',
+    '-map', '0:v', '-map', '1:a', '-map', '1:a',
+    '-c:a:0', 'eac3', '-c:a:1', 'aac', '-f', 'mpegts', 'pipe:1',
+  ], { maxBuffer: 16 * 1024 * 1024 })
+  const live = await startLiveServer(t, ts, {
+    duration: 6, dropAfterMs: 2500, dropFrom: 2, dropCount: 1,
+  })
+  const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto(url)
+  await page.evaluate(() => {
+    window.__statuses = []
+    const node = document.querySelector('#playbackStatus')
+    new MutationObserver(() => window.__statuses.push(node.textContent))
+      .observe(node, { childList: true, characterData: true, subtree: true })
+  })
+  await page.click('#dropZone [data-open-live]')
+  await page.waitForFunction(() => document.querySelector('#streamDialog').open)
+  await page.fill('#streamUrlInput', `${live.url}?token=SECRET`)
+  await page.press('#streamUrlInput', 'Enter')
+  await page.waitForFunction(() => !document.querySelector('#streamDialog').open)
+  await page.waitForFunction(() => document.querySelector('#playbackStatus').textContent.includes('播放中'))
+  await page.selectOption('#engineSelect', 'mpegts')
+  await page.waitForFunction(() => document.querySelector('#playbackStatus').textContent.includes('E-AC-3→AAC'))
+  await page.waitForFunction(() => document.querySelector('#mseVideo').currentTime > 0.2)
+  assert.equal(await page.evaluate(() => document.querySelector('#audioRoute').textContent.includes('AAC-LC')), true)
+  await page.waitForFunction(() => window.__statuses.some(text => text.includes('重连')), null, { timeout: 10000 })
+  await page.waitForFunction(() => document.querySelector('#playbackStatus').textContent.includes('E-AC-3→AAC')
+    && document.querySelector('#mseVideo').currentTime > 0.5, null, { timeout: 25000 })
+  assert.ok(live.requests >= 3)
+  // Switch from transcoding to the second, native AAC track.
+  await page.selectOption('#audioTrackSelect', { index: 2 })
+  await page.waitForFunction(() => document.querySelector('#mseVideo').currentTime > 0.5
+    && document.querySelector('#mseVideo').webkitAudioDecodedByteCount > 0
+    && !document.querySelector('#playbackStatus').textContent.includes('E-AC-3'))
+  assert.equal(await page.locator('#audioTrackSelect').evaluate(el => el.selectedIndex), 2)
+  await page.click('#btnStop')
+  await page.waitForFunction(() => document.querySelector('#playbackStatus').textContent === '已停止')
+  const requests = live.requests
+  await page.waitForTimeout(700)
+  assert.equal(live.requests, requests)
+  assert.deepEqual(errors, [])
 })

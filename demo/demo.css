@@ -126,9 +126,10 @@ main.shell { padding-top: clamp(18px,2vw,32px); }
 #envWarning, #fileMeta { margin-bottom: 16px; overflow-wrap: anywhere; }
 #envWarning, [data-kind=warn], [data-kind=error] { color: var(--accent); }
 #fileMeta { gap: 12px; }
-#fileMeta strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#fileMeta strong { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #dropHint { font: 12px var(--mono); color: var(--muted); white-space: nowrap; }
-#fileMeta button { margin-left: auto; color: var(--accent); flex: none; }
+.meta-actions { margin-left: auto; display: flex; align-items: center; gap: 14px; flex: none; }
+.meta-actions button { color: var(--accent); flex: none; }
 .workspace {
   display: grid;
   grid-template-columns: minmax(0,1fr) clamp(315px,26vw,390px);
@@ -219,6 +220,9 @@ main.shell { padding-top: clamp(18px,2vw,32px); }
 .upload > i { font-size: 39px; color: var(--action); margin-bottom: 18px; }
 .upload h2 { font-size: clamp(20px,1.75vw,27px); letter-spacing: -.6px; }
 .upload p { margin: 9px 0 24px; color: #a1a4ae; font-size: 13px; }
+.upload-actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+#dropZone .secondary { color: #e6e7eb; background: #ffffff12; border-color: #ffffff2a; }
+#dropZone .secondary:hover:not(:disabled) { background: #ffffff1e; }
 .primary, .secondary { padding: 0 20px; height: 40px; font-weight: 600; border-radius: 7px; }
 .primary { color: #1f110a; background: var(--action); }
 .primary:hover:not(:disabled) { background: #ff905f; transform: translateY(-1px); }
@@ -250,6 +254,31 @@ input[type=range]::-moz-range-thumb { background: var(--action); width: 11px; he
 .transport button:hover:not(:disabled) { color: var(--action); }
 #volume { width: 78px; --fill: 100%; }
 #seekTime { color: #c6c9cf; margin: 0 auto 0 10px; font: 12px var(--mono); }
+.live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin: 0 auto 0 10px;
+  color: #ff7b6d;
+  font: 600 11px var(--mono);
+  letter-spacing: .06em;
+}
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
+}
+.live-badge[data-state=live] .live-dot { animation: live-pulse 1.6s ease-in-out infinite; }
+.live-badge[data-state=connecting],
+.live-badge[data-state=buffering],
+.live-badge[data-state=reconnecting] { color: #f0b25e; }
+.live-badge[data-state=stopped],
+.live-badge[data-state=error] { color: var(--muted); }
+@keyframes live-pulse { 50% { opacity: .35; } }
+.live-mode .timeline, .live-mode #seekTime { display: none; }
 #btnExitFullscreen, .is-fullscreen #btnFullscreen, .is-fullscreen #settingsButton { display: none; }
 .is-fullscreen #btnExitFullscreen { display: flex; }
 #playerCard.is-fullscreen { border: none; border-radius: 0; }
@@ -355,6 +384,46 @@ body.playing #playbackStatus::before { background: var(--ok); }
 .readings dd { font: 12px var(--mono); color: var(--muted); white-space: nowrap; }
 .readings b { font: 500 clamp(18px,1.55vw,24px) var(--mono); color: var(--ink); }
 .readings canvas { position: absolute; width: 40%; right: 10%; top: 0; height: 20px; }
+.live-readings {
+  display: flex;
+  gap: clamp(20px, 4vw, 56px);
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.live-readings > div { display: grid; gap: 5px; }
+.live-readings dt { color: var(--muted); font-size: 12px; }
+.live-readings dd { font: 12px var(--mono); color: var(--muted); white-space: nowrap; }
+.live-readings b { font: 500 clamp(18px,1.55vw,24px) var(--mono); color: var(--ink); }
+dialog#streamDialog {
+  width: min(92vw, 520px);
+  padding: 0;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 18px 60px #0008;
+}
+dialog#streamDialog::backdrop { background: #05060ac9; backdrop-filter: blur(2px); }
+#streamForm { display: grid; gap: 16px; padding: 22px; }
+#streamForm h2 { font-size: 16px; }
+#streamForm h2 i { color: var(--accent); }
+#streamForm .field { grid-template-columns: 1fr; gap: 8px; }
+#streamUrlInput {
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  background: var(--control);
+  color: var(--ink);
+  font: 16px var(--mono);
+}
+#streamUrlInput:focus { outline: 2px solid var(--action); outline-offset: 1px; }
+.dialog-error { color: var(--accent); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.dialog-actions button { min-width: 84px; }
+.dialog-actions button:disabled { cursor: wait; }
 footer { justify-content: space-between; margin-block: 21px; font-size: 12px; color: var(--muted); gap: 10px; }
 footer span { gap: 7px; }
 footer span + span { font: 11px var(--mono); }
@@ -388,6 +457,7 @@ input[type=checkbox] { accent-color: var(--action); }
   footer span + span { display: none; }
   .upload > i { font-size: 30px; margin-bottom: 10px; }
   .upload p { margin: 6px 0 16px; }
+  .meta-actions { gap: 10px; }
 }
 @media (max-width: 630px) {
   .topbar { flex-wrap: wrap; height: auto; gap: 0; padding-top: 8px; }
@@ -404,7 +474,12 @@ input[type=checkbox] { accent-color: var(--action); }
   .transport button { width: 30px; font-size: 15px; }
   #volume { width: 46px; }
   #seekTime { font-size: 10px; margin-left: 5px; }
+  .live-badge { margin-left: 5px; font-size: 10px; }
   #dropHint, #settingsButton { display: none; }
+  .upload-actions { width: 100%; gap: 8px; }
+  .upload-actions button { padding: 0 14px; }
+  .meta-actions { gap: 8px; }
+  .meta-actions button { font-size: 12px; }
   .upload h2 { font-size: 18px; }
   .upload p { font-size: 12px; }
   .primary { height: 36px; font-size: 13px; }
@@ -419,6 +494,8 @@ input[type=checkbox] { accent-color: var(--action); }
   .readings dt { font-size: 11px; margin-bottom: 4px; }
   .readings dd { font-size: 10px; }
   .readings b { font-size: 15px; }
+  .live-readings { gap: 24px; }
+  .live-readings b { font-size: 15px; }
   .settings, .bench-controls { grid-template-columns: 1fr; }
   .tabs { height: 47px; }
   .field { grid-template-columns: 120px minmax(0,1fr); }

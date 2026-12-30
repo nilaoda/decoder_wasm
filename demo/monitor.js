@@ -113,6 +113,29 @@ export function showFile(file, duration) {
   ])
 }
 
+export function showLiveSource(redactedUrl) {
+  dom.infoEmpty.hidden = true
+  dom.mediaDetails.hidden = false
+  dom.benchOpen.hidden = true
+  showRows(dom.fileDetails, [
+    ['容器', 'MPEG-TS 直播流'],
+    ['地址', redactedUrl],
+  ])
+}
+
+export function showLiveMetrics(metrics) {
+  dom.liveReadings.hidden = !metrics
+  if (!metrics) {
+    dom.networkRate.textContent = '—'
+    dom.bufferDuration.textContent = '—'
+    return
+  }
+  dom.networkRate.textContent = Number.isFinite(metrics.mbps) ? metrics.mbps.toFixed(2) : '—'
+  dom.bufferDuration.textContent = Number.isFinite(metrics.buffer)
+    ? metrics.buffer.toFixed(2)
+    : '—'
+}
+
 function trackRows(track) {
   if (!track) return [['轨道', '未选择']]
   return [

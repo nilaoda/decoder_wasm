@@ -197,7 +197,7 @@ export function renderAudioBenchmarkResult(result) {
   createMetricCard(dom.benchAudioResult, `音频解码 · ${codecLabel(result.codec)}`, rows)
 }
 
-export function bindDropZone(handleFileSelected) {
+export function bindDropZone(handleFileSelected, openLiveDialog) {
   // iOS Files can classify .ts as source code. iPadOS may identify as a Mac.
   const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent)
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
@@ -205,6 +205,9 @@ export function bindDropZone(handleFileSelected) {
 
   const open = () => dom.fileInput.click()
   for (const button of document.querySelectorAll('[data-open]')) button.onclick = open
+  for (const button of document.querySelectorAll('[data-open-live]')) {
+    button.onclick = () => openLiveDialog?.()
+  }
   dom.dropZone.onclick = (event) => {
     if (!event.target.closest('button')) open()
   }

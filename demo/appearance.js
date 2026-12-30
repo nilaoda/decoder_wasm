@@ -22,6 +22,7 @@ const paths = {
   layers: 'm2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5',
   copy: 'M8 8h13v13H8ZM3 16V3h13',
   shield: 'M12 2q4 3 9 3v6q0 7-9 11-9-4-9-11V5q5 0 9-3ZM8 12l3 3 5-6',
+  broadcast: 'M12 10a2 2 0 1 1 0 4 2 2 0 1 1 0-4ZM8.5 7.5a5 5 0 0 0 0 9M15.5 7.5a5 5 0 0 1 0 9M5.5 4.5a9 9 0 0 0 0 15M18.5 4.5a9 9 0 0 1 0 15',
 }
 
 export function setIcon(element, name) {

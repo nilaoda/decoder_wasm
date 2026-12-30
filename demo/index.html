@@ -54,8 +54,11 @@
     <input id="fileInput" type="file" accept=".ts,.m2ts,.mts,video/mp2t" hidden>
     <div id="envWarning" role="alert" hidden></div>
     <div id="fileMeta" hidden>
-      <i data-icon="file"></i><strong id="dropTitle"></strong><span id="dropHint"></span>
-      <button data-open><i data-icon="folder"></i>更换文件</button>
+      <i id="metaIcon" data-icon="file"></i><strong id="dropTitle"></strong><span id="dropHint"></span>
+      <span class="meta-actions">
+        <button data-open><i data-icon="folder"></i>更换文件</button>
+        <button data-open-live><i data-icon="broadcast"></i>网络流</button>
+      </span>
     </div>
     <div class="workspace">
       <div id="playerPage">
@@ -71,8 +74,11 @@
               <div class="upload">
                 <i data-icon="film"></i>
                 <h2>拖入 MPEG-TS 文件</h2>
-                <p>支持 188 字节包长的 TS 流</p>
-                <button class="primary" data-open><i data-icon="folder"></i>打开文件</button>
+                <p>本地文件或 HTTP / HTTPS 直播流</p>
+                <div class="upload-actions">
+                  <button class="primary" data-open><i data-icon="folder"></i>打开文件</button>
+                  <button class="secondary" data-open-live><i data-icon="broadcast"></i>打开网络流</button>
+                </div>
               </div>
             </div>
             <div id="wasmLoading" class="wasm-loading" role="status" hidden></div>
@@ -88,6 +94,7 @@
               <button id="btnStop" aria-label="停止" title="停止" disabled><i data-icon="stop"></i></button>
               <button id="mute" aria-label="静音" title="静音 (M)"><i data-icon="volume"></i></button>
               <input type="range" id="volume" min="0" max="100" value="100" aria-label="音量">
+              <span id="liveBadge" class="live-badge" data-state="connecting" hidden><span class="live-dot"></span>LIVE</span>
               <span id="seekTime">00:00 / 00:00</span>
               <button id="pip" aria-label="画中画" title="画中画" hidden><i data-icon="pip"></i></button>
               <button id="settingsButton" title="解码设置" aria-label="解码设置"><i data-icon="settings"></i></button>
@@ -107,6 +114,10 @@
             <div><dt id="dropLabel">丢帧</dt><dd><b id="dropped">—</b></dd></div>
             <div title="音视频解码 Worker 的 WASM 线性内存总量"><dt>WASM 内存</dt><dd><b id="heap">—</b> MiB</dd></div>
             <div><dt>显示队列</dt><dd><b id="queue">—</b> <span id="queueUnit">帧</span></dd></div>
+          </dl>
+          <dl id="liveReadings" class="live-readings" hidden>
+            <div title="按实际接收字节数换算的近期平均网络码率"><dt>网络码率</dt><dd><b id="networkRate">—</b> Mbps</dd></div>
+            <div title="播放位置之后已缓冲的媒体时长，不等同于端到端直播延迟"><dt>缓冲时长</dt><dd><b id="bufferDuration">—</b> s</dd></div>
           </dl>
           <p id="frameTiming" hidden title="每帧平均耗时。渲染提交包括纹理上传和绘制调用，不含 GPU 异步执行时间。"></p>
         </section>
@@ -204,6 +215,14 @@
                 <option value="1280">最高 720p</option>
               </select>
             </label>
+            <label class="field" id="liveBufferField" hidden>
+              <span>直播缓冲</span>
+              <select id="liveBufferSelect">
+                <option value="0.3">低延迟（0.3 s）</option>
+                <option value="0.5" selected>平衡（0.5 s）</option>
+                <option value="1">抗抖动（1.0 s）</option>
+              </select>
+            </label>
             <label class="field" title="按屏幕刷新节奏选帧，用音频时钟校正偏差">
               <span>稳定刷新</span>
               <select id="smoothingSelect">
@@ -257,7 +276,7 @@
           </div>
         </section>
         <section id="infoPanel" hidden>
-          <p id="infoEmpty">打开文件后查看媒体信息</p>
+          <p id="infoEmpty">打开文件或直播流后查看媒体信息</p>
           <div id="mediaDetails" hidden>
             <h3><i data-icon="file"></i>文件</h3>
             <dl id="fileDetails" class="metrics"></dl>
@@ -286,5 +305,21 @@
       <span>AVS+ · AVS2 · H.264 · MPEG-2 · AC-3 · E-AC-3 · AAC · MPEG Audio</span>
     </footer>
   </main>
+  <dialog id="streamDialog" aria-labelledby="streamDialogTitle">
+    <form id="streamForm" novalidate>
+      <h2 id="streamDialogTitle"><i data-icon="broadcast"></i>打开网络流</h2>
+      <label class="field">
+        <span>直播地址</span>
+        <input id="streamUrlInput" type="url" inputmode="url" enterkeyhint="go"
+          placeholder="http://192.168.1.100:4022/rtp/239.1.1.1:1234"
+          autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+      </label>
+      <p id="streamDialogError" class="dialog-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="streamCancel" class="secondary">取消</button>
+        <button type="submit" id="streamPlay" class="primary">播放</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

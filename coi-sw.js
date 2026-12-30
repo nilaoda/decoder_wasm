@@ -1,5 +1,5 @@
 // Keep this worker at the project root so it controls demo/, src/ and dist/.
-const revision = '15'
+const revision = '16'
 const scope = self.registration.scope
 const cachePrefix = `decoder-wasm:${scope}:`
 const cacheName = cachePrefix + revision
@@ -12,11 +12,12 @@ const files = [
   'demo/favicon.svg', 'demo/icon-192.png', 'demo/icon-512.png', 'demo/vendor/mpegts.js',
   ...[
     'appearance', 'benchmark', 'coi-serviceworker', 'controls', 'demo', 'demo-ui',
-    'fullscreen', 'hybrid-audio-player', 'monitor', 'mpegts-file-loader',
+    'fullscreen', 'hybrid-audio-player', 'live-dialog', 'monitor', 'mpegts-file-loader',
   ].map(name => `demo/${name}.js`),
   ...[
-    'index', 'audio-remuxer', 'decoder-client', 'decoder-worker', 'live-buffer', 'playback-audio',
-    'remux-loader', 'source', 'ts-seek', 'ts-utils', 'wasm-player', 'presentation-clock', 'yuv-renderer', 'webgpu-renderer',
+    'index', 'audio-remuxer', 'decoder-client', 'decoder-worker', 'live-buffer', 'live-loader',
+    'live-source', 'playback-audio', 'remux-loader', 'source', 'ts-seek', 'ts-utils',
+    'wasm-player', 'presentation-clock', 'yuv-renderer', 'webgpu-renderer',
   ].map(name => `player/${name}.js`),
   ...[
     'audio-decoder', 'aac-encoder', 'ac3-decoder', 'audio-frames', 'avs-plus-decoder', 'avs2-decoder',

@@ -5,7 +5,10 @@ import {
 } from '../player/ts-utils.js'
 import { autoAvs2Threads, WasmPlayer } from '../player/wasm-player.js'
 import { createVideoRenderer } from '../player/yuv-renderer.js'
-import { audioCodecs, createRemuxAudioLoader, isAacTranscodeSupported } from '../player/index.js'
+import {
+  audioCodecs, createLiveRemuxAudioLoader, createLiveTsLoader, createRemuxAudioLoader,
+  isAacTranscodeSupported, openLiveTsSource, redactUrl,
+} from '../player/index.js'
 import { HybridAudioPlayer } from './hybrid-audio-player.js'
 import { createFileBlobLoader } from './mpegts-file-loader.js'
 import {
@@ -13,11 +16,15 @@ import {
   codecLabel, setPlaybackStatus, showStagePlaceholder, setStage,
   renderVideoBenchmarkResult, renderAudioBenchmarkResult,
 } from './demo-ui.js'
-import { initAppearance } from './appearance.js'
+import { initAppearance, setIcon } from './appearance.js'
 import { bindControls, setTransport, volumeLevel } from './controls.js'
 import {
-  showFile, showPerformance, showTracks, showComparison, startMseMonitor, stopMseMonitor,
+  showFile, showLiveSource, showLiveMetrics, showPerformance, showTracks, showComparison,
+  startMseMonitor, stopMseMonitor,
 } from './monitor.js'
+import {
+  bindLiveDialog, closeLiveDialog, describeLiveError, openLiveDialog, setLiveDialogStatus,
+} from './live-dialog.js'
 import { bindFullscreen } from './fullscreen.js'
 import { readTsDuration, resolveSeek } from '../player/ts-seek.js'
 import { runVideoBenchmark, runAudioBenchmark } from './benchmark.js'
@@ -30,6 +37,20 @@ const BROWSER_FRIENDLY_VIDEO_CODECS = new Set(['h264', 'hevc'])
 let showFullscreenChrome
 
 let currentFile = null
+let currentLive = null
+let liveSource = null
+let liveAttempt = null
+let liveWaiting = false
+let liveLastProgress = { rendered: 0, audio: 0 }
+let liveWasmStats = null
+let liveByteSamples = []
+let liveMetricsSource = null
+let liveTrackRestarts = { at: 0, count: 0 }
+let liveReconnectTimer = null
+let liveReconnectAttempt = 0
+let liveWatchPosition = -1
+let liveWatchStuckSince = 0
+let liveWatchBytes = 0
 let tracks = []
 let loadSequence = 0
 let renderer = null
@@ -61,6 +82,251 @@ function currentPlaybackSeconds() {
     return playbackSeekBaseSeconds + wasmPlayer.currentTime
   }
   return null
+}
+
+function sourceName() {
+  return currentLive?.redactedUrl || currentFile?.name || ''
+}
+
+function liveConfig() {
+  const target = Number(dom.liveBufferSelect.value)
+  return { targetLatency: Number.isFinite(target) ? target : 0.5 }
+}
+
+function setLiveBadge(state) {
+  if (!currentLive) {
+    dom.liveBadge.hidden = true
+    return
+  }
+  dom.liveBadge.hidden = false
+  dom.liveBadge.dataset.state = state
+}
+
+function setLiveMode(enabled) {
+  document.body.classList.toggle('live-mode', enabled)
+  dom.liveBufferField.hidden = !enabled
+  if (!enabled) {
+    dom.liveBadge.hidden = true
+    showLiveMetrics(null)
+  }
+}
+
+function clearLiveSource() {
+  const source = liveSource
+  liveSource = null
+  liveMetricsSource = null
+  liveByteSamples = []
+  liveWasmStats = null
+  if (liveAttempt) {
+    const pending = liveAttempt
+    liveAttempt = null
+    pending.abort(new DOMException('Cancelled', 'AbortError'))
+  }
+  if (source) {
+    try {
+      source.close()
+    } catch {
+      // Ignore close failures.
+    }
+  }
+  showLiveMetrics(null)
+}
+
+function resetLiveMetrics() {
+  liveWatchPosition = -1
+  liveWatchStuckSince = 0
+  liveByteSamples = []
+  liveMetricsSource = null
+  liveWasmStats = null
+  liveWaiting = false
+  liveLastProgress = { rendered: 0, audio: 0 }
+  showLiveMetrics(null)
+}
+
+function updateLiveWatchdog() {
+  if (!currentLive || playbackEngine !== 'mpegts' || !liveSource || mpegtsPaused) {
+    liveWatchPosition = -1
+    liveWatchStuckSince = 0
+    return
+  }
+  const video = dom.mseVideo
+  if (video.paused || video.ended) {
+    liveWatchPosition = video.currentTime
+    liveWatchStuckSince = 0
+    return
+  }
+  const position = Number.isFinite(video.currentTime) ? video.currentTime : 0
+  if (liveWatchPosition < 0 || Math.abs(position - liveWatchPosition) > 0.02) {
+    if (position >= 3) liveReconnectAttempt = 0
+    liveWatchPosition = position
+    liveWatchStuckSince = 0
+    return
+  }
+  const now = performance.now()
+  if (!liveWatchStuckSince) {
+    liveWatchStuckSince = now
+    liveWatchBytes = liveSource.bytesReceived
+    return
+  }
+  const timeout = video.readyState === HTMLMediaElement.HAVE_NOTHING ? 12000 : 6000
+  if (now - liveWatchStuckSince >= timeout && liveSource.bytesReceived > liveWatchBytes + 64 * 1024) {
+    liveWatchStuckSince = 0
+    const error = new Error('Live playback stalled')
+    error.code = 'STREAM_ENDED'
+    handleMseLiveError(error)
+  }
+}
+
+function updateLiveMetrics() {
+  updateLiveWatchdog()
+  if (!currentLive || !playbackEngine || !liveSource) {
+    if (!playbackEngine) showLiveMetrics(null)
+    return
+  }
+  const now = performance.now()
+  const bytes = liveSource.bytesReceived
+  if (liveMetricsSource !== liveSource) {
+    liveMetricsSource = liveSource
+    liveByteSamples = []
+  }
+  const samples = liveByteSamples
+  if (samples.length && bytes < samples[samples.length - 1].bytes) samples.length = 0
+  samples.push({ time: now, bytes })
+  while (samples.length > 2 && now - samples[1].time >= 2000) samples.shift()
+  let mbps = null
+  if (samples.length > 1) {
+    const first = samples[0]
+    const seconds = (now - first.time) / 1000
+    if (seconds >= 0.5) mbps = Math.max(0, (bytes - first.bytes) * 8 / seconds / 1e6)
+  }
+  let buffer = null
+  if (playbackEngine === 'wasm') {
+    buffer = Number.isFinite(liveWasmStats?.liveLatency) ? liveWasmStats.liveLatency : null
+  } else if (playbackEngine === 'mpegts') {
+    const video = dom.mseVideo
+    const buffered = video.buffered
+    if (buffered.length) {
+      const end = buffered.end(buffered.length - 1)
+      const current = Number.isFinite(video.currentTime) ? video.currentTime : 0
+      buffer = Math.max(0, end - current)
+    }
+  }
+  showLiveMetrics({ mbps, buffer })
+}
+
+function wasmPlaybackStatusText(videoCodec, audioCodec, singleThread, threads) {
+  const audioText = audioCodec ? codecLabel(audioCodec) : '无声'
+  if (videoCodec === 'avs2') {
+    const label = activeWasmInfo?.avs2Label || (singleThread ? '单线程' : `${threads} 线程`)
+    return `WASM AVS2 ${label}播放中 · 音频 ${audioText}`
+  }
+  if (videoCodec === 'avsplus') return `WASM AVS+ 播放中 · 音频 ${audioText}`
+  if (videoCodec === 'mpeg2') return `WASM MPEG-2 播放中 · 音频 ${audioText}`
+  if (videoCodec === 'h264') return `WASM H.264 播放中 · 音频 ${audioText}`
+  return `WASM 音频播放中 · ${audioText}`
+}
+
+function clearLiveReconnect() {
+  if (liveReconnectTimer !== null) {
+    clearTimeout(liveReconnectTimer)
+    liveReconnectTimer = null
+  }
+}
+
+function isRetryableLiveError(error) {
+  const code = error?.code
+  if (code === 'HTTP_ERROR') {
+    const status = error.status
+    return !(status >= 400 && status < 500 && status !== 408 && status !== 429)
+  }
+  return code === 'CONNECTION_FAILED'
+    || code === 'STREAM_ENDED'
+    || code === 'STALL_TIMEOUT'
+    || code === 'PROBE_TIMEOUT'
+    || code === 'PROBE_FAILED'
+    || code === 'LIVE_TRACKS_CHANGED'
+}
+
+function scheduleLiveReconnect(attempt) {
+  if (!currentLive) return
+  liveReconnectAttempt = Math.max(1, attempt)
+  stopPlaybackInternal()
+  clearLiveReconnect()
+  const delay = Math.min(5000, 500 * 2 ** (liveReconnectAttempt - 1))
+  showStagePlaceholder('直播重连中…')
+  setPlaybackStatus(`直播重连中（第 ${liveReconnectAttempt} 次，${(delay / 1000).toFixed(1)} 秒后重试）…`)
+  setLiveBadge('reconnecting')
+  dom.btnStop.disabled = false
+  dom.btnPlay.disabled = true
+  dom.btnPause.disabled = true
+  const sequence = loadSequence
+  liveReconnectTimer = setTimeout(() => {
+    liveReconnectTimer = null
+    if (!currentLive || sequence !== loadSequence) return
+    void startLivePlayback({
+      preserveSelection: true,
+      fromReconnect: true,
+      reconnectAttempt: liveReconnectAttempt,
+    })
+  }, delay)
+}
+
+function handleMseLiveError(error) {
+  if (!currentLive) return
+  if (isRetryableLiveError(error)) {
+    scheduleLiveReconnect(liveReconnectAttempt + 1)
+    return
+  }
+  handleLivePlaybackError(error)
+}
+
+function showLivePlayingStatus() {
+  if (!currentLive) return
+  liveWaiting = false
+  if (playbackEngine === 'wasm') liveReconnectAttempt = 0
+  clearLiveReconnect()
+  if (playbackEngine === 'wasm' && activeWasmInfo) {
+    const text = wasmPlaybackStatusText(
+      activeWasmInfo.videoCodec,
+      activeWasmInfo.audioCodec,
+      activeWasmInfo.singleThread,
+      activeWasmInfo.threads,
+    )
+    setPlaybackStatus(`直播 · ${text}`)
+  } else if (playbackEngine === 'mpegts') {
+    setPlaybackStatus(mpegtsBaseStatus || '直播播放中 · mpegts.js')
+  }
+  setLiveBadge('live')
+}
+
+function handleLiveSourceStatus(event) {
+  if (!currentLive) return
+  if (event.status === 'connecting' || event.status === 'probing') {
+    if (liveReconnectAttempt > 0) {
+      setPlaybackStatus(`直播重连中（第 ${liveReconnectAttempt} 次）…`)
+      setLiveBadge('reconnecting')
+      setLiveDialogStatus('重连中…')
+    } else if (event.status === 'connecting') {
+      setPlaybackStatus('直播连接中…')
+      setLiveBadge('connecting')
+      setLiveDialogStatus('连接中…')
+    } else {
+      setPlaybackStatus('探测直播流…')
+      setLiveBadge('connecting')
+      setLiveDialogStatus('探测中…')
+    }
+  } else if (event.status === 'reconnecting') {
+    liveWaiting = true
+    const attempt = event.attempt ? `（第 ${event.attempt} 次）` : ''
+    setPlaybackStatus(`直播重连中${attempt}…`)
+    setLiveBadge('reconnecting')
+    setLiveDialogStatus('重连中…')
+  } else if (event.status === 'buffering') {
+    liveWaiting = true
+    setPlaybackStatus('直播缓冲中…')
+    setLiveBadge('buffering')
+    setLiveDialogStatus('缓冲中…')
+  }
 }
 
 function updateSeekDisplay() {
@@ -135,14 +401,14 @@ function resolveAvs2PlaybackMode() {
 }
 
 function updatePlayerInfo() {
-  if (!currentFile) {
+  if (!currentFile && !currentLive) {
     dom.playerInfo.textContent = '尚未加载文件'
     return
   }
   const videoTrack = selectedVideoTrack()
   const audioTrack = selectedAudioTrack()
   const engine = dom.engineSelect.value
-  const parts = [currentFile.name]
+  const parts = [currentLive ? `直播 ${sourceName()}` : currentFile.name]
   if (engine === 'wasm') {
     const codec = resolveWasmVideoCodec()
     if (codec === 'avs2') {
@@ -180,27 +446,28 @@ function updateTrackControlsState() {
   const wasm = dom.engineSelect.value === 'wasm'
   dom.renderLabel.textContent = wasm ? '绘制提交' : '合成提交'
   dom.renderMetric.hidden = !wasm && (!videoTrack || !dom.mseVideo.requestVideoFrameCallback)
-  const hasFile = tracks.length > 0
+  const hasTracks = tracks.length > 0
   const benchmarking = !dom.benchmarkPage.hidden
+  dom.liveBufferField.hidden = !currentLive || benchmarking
   dom.engineSelect.closest('label').hidden = benchmarking
-  const showThreads = !hasFile || (avs2Selected && (wasm || benchmarking))
+  const showThreads = !hasTracks || (avs2Selected && (wasm || benchmarking))
   dom.threadsSelect.closest('label').hidden = !showThreads
   dom.avs2ModeSelect.closest('label').hidden = !showThreads || !avs2Selected
-  const hideRenderer = benchmarking || !wasm || (hasFile && !videoSupported)
+  const hideRenderer = benchmarking || !wasm || (hasTracks && !videoSupported)
   dom.renderBackendSelect.closest('label').hidden = hideRenderer
   dom.canvasResolution.closest('label').hidden = hideRenderer
   dom.smoothingSelect.closest('label').hidden = hideRenderer
-  dom.deinterlaceSelect.closest('label').hidden = benchmarking || !wasm || (hasFile && (!videoSupported || avs2Selected))
+  dom.deinterlaceSelect.closest('label').hidden = benchmarking || !wasm || (hasTracks && (!videoSupported || avs2Selected))
   dom.wasmCodecSelect.closest('label').hidden = !wasm && dom.benchmarkPage.hidden
-  dom.audioOffsetInput.closest('label').hidden = benchmarking || (hasFile && (!audioSupported || (!wasm && !hybridAudioPlayer)))
+  dom.audioOffsetInput.closest('label').hidden = benchmarking || (hasTracks && (!audioSupported || (!wasm && !hybridAudioPlayer)))
   dom.compareRow.hidden = !avs2Selected || !canUseAvs2Threads()
   const transcodable = TRANSCODE_AUDIO_CODECS.has(audioTrack?.codec)
-  dom.audioHint.hidden = benchmarking || (hasFile && (!audioSupported || (!wasm && !transcodable)))
+  dom.audioHint.hidden = benchmarking || (hasTracks && (!audioSupported || (!wasm && !transcodable)))
   if (audioSupported) {
     const source = codecLabel(audioTrack.codec)
     dom.audioHintTitle.textContent = `${source} 音频`
     dom.audioRoute.textContent = !wasm && videoTrack && transcodable
-      ? `${source} → AAC-LC 立体声 · 192 kbps，随视频同步播放。编码器不可用时回退到 Web Audio。`
+      ? `${source} → AAC-LC 立体声 · 192 kbps，随视频同步播放。编码器不可用时${currentLive ? '静音播放' : '回退到 Web Audio'}。`
       : `${source} → PCM · Web Audio 直接播放。`
     if (wasm && transcodable) dom.audioRoute.textContent += 'mpegts.js 模式可转为 AAC-LC 立体声。'
   } else {
@@ -209,8 +476,8 @@ function updateTrackControlsState() {
   }
   showTracks(videoTrack, audioTrack)
   const avs2ThreadsAvailable = canUseAvs2Threads()
-  dom.benchDoVideo.disabled = !videoSupported
-  dom.benchDoAudio.disabled = !audioSupported
+  dom.benchDoVideo.disabled = !videoSupported || !currentFile
+  dom.benchDoAudio.disabled = !audioSupported || !currentFile
   dom.wasmCodecSelect.disabled = tracks.length === 0
   dom.threadsSelect.disabled = !avs2Selected || !avs2ThreadsAvailable
   dom.avs2ModeSelect.disabled = !avs2Selected
@@ -221,7 +488,62 @@ function isSelectableAudio(track) {
   return track.kind === 'audio' && track.codec !== 'dra'
 }
 
-function populateTracks(probedTracks) {
+function applyAutomaticEngine(chosenVideo, chosenAudio, supportNote = []) {
+  const audioSupported = Boolean(chosenAudio && WASM_AUDIO_CODECS.has(chosenAudio.codec))
+  if (chosenVideo) {
+    if (chosenVideo.codec === 'avs2') {
+      dom.engineSelect.value = 'wasm'
+      dom.wasmCodecSelect.value = 'avs2'
+    } else if (chosenVideo.codec === 'avs+') {
+      dom.engineSelect.value = 'wasm'
+      dom.wasmCodecSelect.value = 'avsplus'
+    } else if (chosenVideo.codec === 'mpeg2video') {
+      dom.engineSelect.value = 'wasm'
+      dom.wasmCodecSelect.value = 'mpeg2'
+    } else if (chosenVideo.codec === 'h264') {
+      if (TRANSCODE_AUDIO_CODECS.has(chosenAudio?.codec) || !chosenAudio) {
+        dom.engineSelect.value = 'wasm'
+        dom.wasmCodecSelect.value = 'h264'
+        supportNote.push('H.264 使用 WASM 解码（支持隔行识别与 50 场去隔行）')
+      } else {
+        dom.engineSelect.value = 'mpegts'
+        dom.wasmCodecSelect.value = 'auto'
+        supportNote.push(`H.264 默认使用 mpegts.js（${codecLabel(chosenAudio.codec)} 音频由浏览器 MSE 解码，可手动切换 WASM 解码）`)
+      }
+    } else if (
+      !BROWSER_FRIENDLY_VIDEO_CODECS.has(chosenVideo.codec)
+      && audioSupported
+    ) {
+      dom.engineSelect.value = 'wasm'
+      dom.wasmCodecSelect.value = 'audio'
+      supportNote.push(
+        `视频 ${codecLabel(chosenVideo.codec)} 不走 WASM 视频解码，默认仅解码 ${codecLabel(chosenAudio.codec)} 音频`,
+      )
+    } else {
+      dom.engineSelect.value = 'mpegts'
+      dom.wasmCodecSelect.value = 'auto'
+      supportNote.push(`视频轨为 ${codecLabel(chosenVideo.codec)}，默认使用 mpegts.js 播放`)
+    }
+  } else if (audioSupported) {
+    dom.engineSelect.value = 'wasm'
+    dom.wasmCodecSelect.value = 'audio'
+    supportNote.push(`无视频轨，使用 WASM 仅音频解码 ${codecLabel(chosenAudio.codec)}`)
+  }
+  if (chosenAudio && !WASM_AUDIO_CODECS.has(chosenAudio.codec)) {
+    supportNote.push(`音频轨为 ${codecLabel(chosenAudio.codec)}，仅 mpegts.js 可能支持`)
+  }
+  return supportNote
+}
+
+function populateTracks(probedTracks, { preserveSelection = false } = {}) {
+  const previous = preserveSelection ? {
+    video: dom.videoTrackSelect.value,
+    audio: dom.audioTrackSelect.value,
+    videoTrack: selectedVideoTrack(),
+    audioTrack: selectedAudioTrack(),
+    engine: dom.engineSelect.value,
+    wasmCodec: dom.wasmCodecSelect.value,
+  } : null
   tracks = probedTracks
   dom.videoTrackSelect.replaceChildren()
   dom.audioTrackSelect.replaceChildren()
@@ -286,9 +608,7 @@ function populateTracks(probedTracks) {
     const programAudios = audioTracks.filter((track) => track.programNumber === preferredVideo.programNumber)
     const preferredAudio = programAudios.find((track) => WASM_AUDIO_CODECS.has(track.codec))
       || programAudios[0]
-      || audioTracks.find((track) => WASM_AUDIO_CODECS.has(track.codec))
-      || audioTracks[0]
-      || null
+      || (currentLive ? null : audioTracks.find(track => WASM_AUDIO_CODECS.has(track.codec)) || audioTracks[0])
     dom.audioTrackSelect.value = preferredAudio ? String(preferredAudio.pid) : ''
   } else if (audioTracks.length > 0) {
     const preferredAudio = audioTracks.find((track) => WASM_AUDIO_CODECS.has(track.codec)) || audioTracks[0]
@@ -300,48 +620,32 @@ function populateTracks(probedTracks) {
   const supportNote = []
   const chosenVideo = selectedVideoTrack()
   const chosenAudio = selectedAudioTrack()
-  const audioSupported = Boolean(chosenAudio && WASM_AUDIO_CODECS.has(chosenAudio.codec))
-  if (chosenVideo) {
-    if (chosenVideo.codec === 'avs2') {
-      dom.engineSelect.value = 'wasm'
-      dom.wasmCodecSelect.value = 'avs2'
-    } else if (chosenVideo.codec === 'avs+') {
-      dom.engineSelect.value = 'wasm'
-      dom.wasmCodecSelect.value = 'avsplus'
-    } else if (chosenVideo.codec === 'mpeg2video') {
-      dom.engineSelect.value = 'wasm'
-      dom.wasmCodecSelect.value = 'mpeg2'
-    } else if (chosenVideo.codec === 'h264') {
-      if (TRANSCODE_AUDIO_CODECS.has(chosenAudio?.codec) || !chosenAudio) {
-        dom.engineSelect.value = 'wasm'
-        dom.wasmCodecSelect.value = 'h264'
-        supportNote.push('H.264 使用 WASM 解码（支持隔行识别与 50 场去隔行）')
-      } else {
-        dom.engineSelect.value = 'mpegts'
-        dom.wasmCodecSelect.value = 'auto'
-        supportNote.push(`H.264 默认使用 mpegts.js（${codecLabel(chosenAudio.codec)} 音频由浏览器 MSE 解码，可手动切换 WASM 解码）`)
-      }
-    } else if (
-      !BROWSER_FRIENDLY_VIDEO_CODECS.has(chosenVideo.codec)
-      && audioSupported
-    ) {
-      dom.engineSelect.value = 'wasm'
-      dom.wasmCodecSelect.value = 'audio'
-      supportNote.push(
-        `视频 ${codecLabel(chosenVideo.codec)} 不走 WASM 视频解码，默认仅解码 ${codecLabel(chosenAudio.codec)} 音频`,
-      )
-    } else {
-      dom.engineSelect.value = 'mpegts'
-      dom.wasmCodecSelect.value = 'auto'
-      supportNote.push(`视频轨为 ${codecLabel(chosenVideo.codec)}，默认使用 mpegts.js 播放`)
+  applyAutomaticEngine(chosenVideo, chosenAudio, supportNote)
+  if (previous) {
+    if (videoTracks.some(track => String(track.pid) === previous.video)) {
+      dom.videoTrackSelect.value = previous.video
     }
-  } else if (audioSupported) {
-    dom.engineSelect.value = 'wasm'
-    dom.wasmCodecSelect.value = 'audio'
-    supportNote.push(`无视频轨，使用 WASM 仅音频解码 ${codecLabel(chosenAudio.codec)}`)
-  }
-  if (chosenAudio && !WASM_AUDIO_CODECS.has(chosenAudio.codec)) {
-    supportNote.push(`音频轨为 ${codecLabel(chosenAudio.codec)}，仅 mpegts.js 可能支持`)
+    if (previous.audio === '' || audioTracks.some(track => String(track.pid) === previous.audio)) {
+      dom.audioTrackSelect.value = previous.audio
+    } else {
+      resetTrackSelectionForVideo()
+    }
+    const nextVideo = selectedVideoTrack()
+    const nextAudio = selectedAudioTrack()
+    const sameTracks = nextVideo?.pid === previous.videoTrack?.pid
+      && nextVideo?.codec === previous.videoTrack?.codec
+      && nextAudio?.pid === previous.audioTrack?.pid
+      && nextAudio?.codec === previous.audioTrack?.codec
+    if (sameTracks) {
+      if ([...dom.engineSelect.options].some(option => option.value === previous.engine)) {
+        dom.engineSelect.value = previous.engine
+      }
+      if ([...dom.wasmCodecSelect.options].some(option => option.value === previous.wasmCodec)) {
+        dom.wasmCodecSelect.value = previous.wasmCodec
+      }
+    } else {
+      applyAutomaticEngine(nextVideo, nextAudio)
+    }
   }
   dom.probeMeta.textContent = supportNote.join(' · ')
   updateTrackControlsState()
@@ -364,7 +668,7 @@ function resetTrackSelectionForVideo() {
 }
 
 function canPlayCurrentFile() {
-  return Boolean(currentFile && tracks.length > 0 && !benchmarkRunning)
+  return Boolean((currentFile || currentLive) && tracks.length > 0 && !benchmarkRunning)
 }
 
 function resetPlaybackUi() {
@@ -433,7 +737,8 @@ function releaseMsePicture() {
   }
 }
 
-function stopPlaybackInternal({ seeking = false } = {}) {
+function stopPlaybackInternal({ seeking = false, keepSource = false } = {}) {
+  clearLiveReconnect()
   if (seeking && mpegtsPlayer) {
     holdMsePicture()
   } else {
@@ -445,6 +750,12 @@ function stopPlaybackInternal({ seeking = false } = {}) {
   playbackEngine = null
   playbackSeekBaseSeconds = 0
   activeWasmInfo = null
+  if (!keepSource) {
+    clearLiveSource()
+    resetLiveMetrics()
+  } else {
+    liveWaiting = false
+  }
   if (mpegtsPlayer) {
     cleanupMpegts()
   }
@@ -458,10 +769,16 @@ function stopPlaybackInternal({ seeking = false } = {}) {
 }
 
 function stopPlaybackAndResetStage(message = '已停止，点击播放重新播放') {
-  const hadPlayback = playbackEngine !== null
+  const hadPlayback = playbackEngine !== null || (currentLive && Boolean(liveSource || liveAttempt || liveReconnectTimer))
+  loadSequence++
+  liveReconnectAttempt = 0
   stopPlaybackInternal()
   showPerformance()
-  if (currentFile && tracks.length > 0) {
+  if (currentLive) {
+    showStagePlaceholder('直播已停止，点击播放重新连接')
+    setPlaybackStatus(hadPlayback ? '已停止' : '待机')
+    setLiveBadge('stopped')
+  } else if (currentFile && tracks.length > 0) {
     showStagePlaceholder(message)
     setPlaybackStatus(hadPlayback ? '已停止' : '待机')
   } else {
@@ -476,8 +793,40 @@ function handlePlaybackError(message) {
   setPlaybackStatus(`播放失败：${message}`, 'error')
 }
 
-function describeMpegtsError(mpegts, type, detail, info, videoCodec) {
+function handleLivePlaybackError(error) {
+  if (!currentLive) return
+  if (error?.code === 'LIVE_TRACKS_CHANGED') {
+    const now = performance.now()
+    if (now - liveTrackRestarts.at > 15000) liveTrackRestarts = { at: now, count: 0 }
+    liveTrackRestarts.count += 1
+    liveTrackRestarts.at = now
+    if (liveTrackRestarts.count <= 3) {
+      const sequence = ++loadSequence
+      stopPlaybackInternal()
+      showStagePlaceholder('直播轨道已变化，正在重新连接…')
+      setPlaybackStatus('直播轨道已变化，正在重新连接…')
+      setLiveBadge('reconnecting')
+      liveReconnectTimer = setTimeout(() => {
+        liveReconnectTimer = null
+        if (sequence !== loadSequence || !currentLive) return
+        void startLivePlayback({ preserveSelection: false })
+      }, 400)
+      updatePlaybackButtons()
+      return
+    }
+  }
+  const message = error?.code
+    ? describeLiveError(error, currentLive.url)
+    : (error?.message || String(error))
+  stopPlaybackInternal()
+  showStagePlaceholder(`直播播放失败：${message}`)
+  setPlaybackStatus(`直播播放失败：${message}`, 'error')
+  setLiveBadge('error')
+}
+
+function describeMpegtsError(mpegts, type, detail, info, videoCodec, isLive = false) {
   if (type === mpegts.ErrorTypes?.NETWORK_ERROR) {
+    if (isLive) return '直播流连接或读取失败'
     if (detail === mpegts.ErrorDetails?.NETWORK_STATUS_CODE_INVALID) {
       return '本地文件读取失败'
     }
@@ -506,9 +855,9 @@ function describeMpegtsError(mpegts, type, detail, info, videoCodec) {
       detail === mpegts.ErrorDetails?.MEDIA_FORMAT_UNSUPPORTED
       || detail === mpegts.ErrorDetails?.MEDIA_FORMAT_ERROR
     ) {
-      return 'TS 文件格式无法识别或已损坏'
+      return isLive ? '直播流格式无法识别或已损坏' : 'TS 文件格式无法识别或已损坏'
     }
-    return '浏览器播放该 TS 文件失败'
+    return isLive ? '浏览器播放该直播流失败' : '浏览器播放该 TS 文件失败'
   }
   const infoText = typeof info === 'string'
     ? info
@@ -516,6 +865,158 @@ function describeMpegtsError(mpegts, type, detail, info, videoCodec) {
       ? String(info.msg)
       : ''
   return infoText ? `mpegts.js 播放失败：${infoText}` : 'mpegts.js 播放失败'
+}
+
+async function connectLiveTsSource(url, { signal, sequence }) {
+  let source
+  source = await openLiveTsSource(url, {
+    signal,
+    reconnect: { minDelay: 500, maxDelay: 5000, factor: 2, stallTimeout: 8000, probeTimeout: 12000 },
+    onStatus(event) {
+      if (liveSource === source && sequence === loadSequence) handleLiveSourceStatus(event)
+    },
+  })
+  if (sequence !== loadSequence || signal?.aborted) {
+    source.close()
+    throw signal?.reason ?? new DOMException('Source changed', 'AbortError')
+  }
+  liveSource = source
+  liveMetricsSource = null
+  liveByteSamples = []
+  liveWasmStats = null
+  try {
+    const info = await source.probe()
+    if (sequence !== loadSequence || signal?.aborted || liveSource !== source) {
+      if (liveSource === source) liveSource = null
+      source.close()
+      throw signal?.reason ?? new DOMException('Source changed', 'AbortError')
+    }
+    return { source, info }
+  } catch (error) {
+    if (liveSource === source) {
+      liveSource = null
+      liveMetricsSource = null
+      source.close()
+    }
+    throw error
+  }
+}
+
+function prepareLiveUi(url) {
+  currentLive = { url, redactedUrl: redactUrl(url) }
+  liveReconnectAttempt = 0
+  setLiveMode(true)
+  dom.fileMeta.hidden = false
+  dom.dropZone.hidden = true
+  dom.dropTitle.textContent = currentLive.redactedUrl
+  dom.dropHint.textContent = 'MPEG-TS 直播'
+  setIcon(dom.metaIcon, 'broadcast')
+  showLiveSource(currentLive.redactedUrl)
+  dom.videoTrackSelect.replaceChildren(new Option('探测中…', ''))
+  dom.audioTrackSelect.replaceChildren(new Option('探测中…', ''))
+  dom.videoTrackSelect.disabled = true
+  dom.audioTrackSelect.disabled = true
+  dom.trackTable.tBodies[0].replaceChildren()
+  dom.probeMeta.textContent = ''
+  dom.btnPlay.disabled = true
+  dom.btnStop.disabled = true
+  dom.btnPause.disabled = true
+  showStagePlaceholder('正在连接直播流…')
+  setPlaybackStatus('直播连接中…')
+  setLiveBadge('connecting')
+}
+
+async function startLiveFromDialog(url, signal) {
+  if (benchmarkRunning) throw new Error('解码性能测试运行中，请稍后再试')
+  const sequence = ++loadSequence
+  resetFileState()
+  prepareLiveUi(url)
+  const cancel = () => {
+    if (sequence !== loadSequence) return
+    loadSequence++
+    resetFileState()
+  }
+  signal.addEventListener('abort', cancel, { once: true })
+  dom.benchStatus.textContent = '直播流不支持性能测试，请先打开本地 MPEG-TS 文件'
+  try {
+    const { info } = await connectLiveTsSource(url, { signal, sequence })
+    if (sequence !== loadSequence) throw new DOMException('Source changed', 'AbortError')
+    populateTracks(info.tracks)
+    showLiveSource(currentLive.redactedUrl)
+    dom.benchStatus.textContent = '直播流不支持性能测试，请先打开本地 MPEG-TS 文件'
+    await startLivePlaybackEngine(sequence)
+    return true
+  } catch (error) {
+    if (sequence === loadSequence) {
+      stopPlaybackInternal()
+      resetFileState()
+    }
+    throw error
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
+async function startLivePlayback({
+  preserveSelection = true,
+  fromReconnect = false,
+  reconnectAttempt = 0,
+} = {}) {
+  if (!currentLive) return false
+  liveReconnectAttempt = fromReconnect ? reconnectAttempt : 0
+  const sequence = ++loadSequence
+  const controller = new AbortController()
+  liveAttempt = controller
+  dom.btnPlay.disabled = true
+  dom.btnStop.disabled = false
+  dom.btnPause.disabled = true
+  setPlaybackStatus(fromReconnect ? `直播重连中（第 ${reconnectAttempt} 次）…` : '直播连接中…')
+  setLiveBadge(fromReconnect ? 'reconnecting' : 'connecting')
+  showStagePlaceholder(fromReconnect ? '直播重连中…' : '正在连接直播流…')
+  try {
+    const { info } = await connectLiveTsSource(currentLive.url, {
+      signal: controller.signal,
+      sequence,
+    })
+    if (sequence !== loadSequence) return false
+    populateTracks(info.tracks, { preserveSelection })
+    showLiveSource(currentLive.redactedUrl)
+    stopPlaybackInternal({ keepSource: true })
+    if (sequence !== loadSequence) return false
+    await startLivePlaybackEngine(sequence)
+    return true
+  } catch (error) {
+    if (sequence === loadSequence) {
+      stopPlaybackInternal()
+      if (error?.name === 'AbortError') {
+        showStagePlaceholder('直播已停止，点击播放重新连接')
+        setPlaybackStatus('已停止')
+        setLiveBadge('stopped')
+      } else if (fromReconnect && isRetryableLiveError(error)) {
+        scheduleLiveReconnect(reconnectAttempt + 1)
+      } else {
+        handleLivePlaybackError(error)
+      }
+    }
+    return false
+  } finally {
+    if (liveAttempt === controller) liveAttempt = null
+  }
+}
+
+async function startLivePlaybackEngine(sequence) {
+  if (!currentLive || !liveSource || sequence !== loadSequence) return
+  resetLiveMetrics()
+  liveWaiting = true
+  setPlaybackStatus('直播缓冲中…')
+  setLiveBadge('buffering')
+  showStagePlaceholder('正在缓冲直播…')
+  dom.btnStop.disabled = false
+  if (dom.engineSelect.value === 'mpegts') {
+    await startMpegtsSession({ liveSource })
+  } else {
+    await startWasmPlayback({ source: liveSource })
+  }
 }
 
 function showWasmLoading(kind, ready) {
@@ -551,8 +1052,11 @@ function showWasmLoading(kind, ready) {
 }
 
 async function startMpegtsSession(options = {}) {
-  const file = options.file ?? currentFile
-  if (!file) return
+  const liveSourceForSession = options.liveSource ?? null
+  const isLive = Boolean(liveSourceForSession)
+  const file = options.file ?? (isLive ? null : currentFile)
+  if (!file && !isLive) return
+  if (isLive) liveSourceForSession.setReconnect?.(false)
   playbackSeekBaseSeconds = options.seekBaseSeconds ?? 0
   if (!window.mpegts) {
     handlePlaybackError('mpegts.js 未加载')
@@ -578,23 +1082,66 @@ async function startMpegtsSession(options = {}) {
     pendingAacCheck = check
     showWasmLoading('aac-encoder', check)
     useRemuxAudio = await check
-    if (pendingAacCheck !== check) return
+    if (pendingAacCheck !== check || (isLive && liveSourceForSession !== liveSource)) return
     pendingAacCheck = null
   }
-  const useHybridAudio = wasmAudio && !useRemuxAudio
+  const liveMutedAudio = isLive && wasmAudio && !useRemuxAudio
+  const useHybridAudio = wasmAudio && !useRemuxAudio && !isLive
   // Always hide audio from mpegts.js when WASM decodes it separately (hybrid
   // WebAudio path), and when the user explicitly selected no audio track.
   // The remux path feeds AAC audio to mpegts.js instead, so audio stays on.
-  const disableMpegtsAudio = !audioTrack || useHybridAudio
+  const disableMpegtsAudio = !audioTrack || useHybridAudio || liveMutedAudio
   if (wasmAudio) {
-    dom.audioRoute.textContent = useRemuxAudio
-      ? `${codecLabel(audioTrack.codec)} → AAC-LC · 立体声 · 192 kbps`
-      : `${codecLabel(audioTrack.codec)} → PCM · Web Audio 混合播放`
+    if (useRemuxAudio) {
+      dom.audioRoute.textContent = `${codecLabel(audioTrack.codec)} → AAC-LC · 立体声 · 192 kbps`
+    } else if (isLive) {
+      dom.audioRoute.textContent = `${codecLabel(audioTrack.codec)} → 音频转码不可用，视频将静音播放`
+    } else {
+      dom.audioRoute.textContent = `${codecLabel(audioTrack.codec)} → PCM · Web Audio 混合播放`
+    }
   }
-  const FileBlobLoader = useRemuxAudio
-    ? createRemuxAudioLoader(mpegts, file, videoTrack, audioTrack, showWasmLoading)
-    : createFileBlobLoader(mpegts, file)
-  if (useRemuxAudio) {
+  const liveBufferAhead = () => {
+    const video = dom.mseVideo
+    const buffered = video.buffered
+    if (!buffered.length) return 0
+    const end = buffered.end(buffered.length - 1)
+    const current = Number.isFinite(video.currentTime) ? video.currentTime : 0
+    return Math.max(0, end - current)
+  }
+  let LoaderClass
+  if (isLive) {
+    const liveOptions = {
+      source: liveSourceForSession,
+      getBufferedAhead: liveBufferAhead,
+      maxBufferedSeconds: Math.max(2.5, liveConfig().targetLatency + 2),
+    }
+    if (!useRemuxAudio && videoTrack && tracks.some(track =>
+      (track.kind === 'video' && track !== videoTrack)
+      || (track.kind === 'audio' && (disableMpegtsAudio || track !== audioTrack)))) {
+      liveOptions.videoTrack = videoTrack
+      if (!disableMpegtsAudio) liveOptions.audioTrack = audioTrack
+    }
+    LoaderClass = useRemuxAudio
+      ? createLiveRemuxAudioLoader(mpegts, {
+          ...liveOptions, videoTrack, audioTrack, onLoading: showWasmLoading,
+        })
+      : createLiveTsLoader(mpegts, liveOptions)
+  } else {
+    LoaderClass = useRemuxAudio
+      ? createRemuxAudioLoader(mpegts, file, videoTrack, audioTrack, showWasmLoading)
+      : createFileBlobLoader(mpegts, file)
+  }
+  if (isLive) {
+    if (useRemuxAudio) {
+      mpegtsBaseStatus = `直播播放中 · mpegts.js + WASM ${codecLabel(audioTrack.codec)}→AAC`
+    } else if (liveMutedAudio) {
+      mpegtsBaseStatus = '直播播放中 · mpegts.js（音频不可用）'
+    } else if (!audioTrack) {
+      mpegtsBaseStatus = '直播播放中 · mpegts.js（音频已静音）'
+    } else {
+      mpegtsBaseStatus = '直播播放中 · mpegts.js'
+    }
+  } else if (useRemuxAudio) {
     mpegtsBaseStatus = `mpegts.js · WASM ${codecLabel(audioTrack.codec)}→AAC 音频`
   } else if (useHybridAudio) {
     mpegtsBaseStatus = `mpegts.js 视频 + WASM ${codecLabel(audioTrack.codec)} 音频`
@@ -605,7 +1152,14 @@ async function startMpegtsSession(options = {}) {
   }
 
   dom.btnPause.disabled = false
-  if (useRemuxAudio) {
+  if (isLive) {
+    if (useRemuxAudio) {
+      setPlaybackStatus(`直播缓冲中…（${codecLabel(audioTrack.codec)} 转 AAC）`)
+    } else {
+      setPlaybackStatus(disableMpegtsAudio ? '直播缓冲中…（音频已静音）' : '直播缓冲中…')
+    }
+    setLiveBadge('buffering')
+  } else if (useRemuxAudio) {
     setPlaybackStatus(`mpegts.js + WASM ${codecLabel(audioTrack.codec)}→AAC 加载中…`)
   } else if (useHybridAudio) {
     setPlaybackStatus(`mpegts.js + WASM ${codecLabel(audioTrack.codec)} 加载中…`)
@@ -613,20 +1167,37 @@ async function startMpegtsSession(options = {}) {
     setPlaybackStatus(disableMpegtsAudio ? 'mpegts.js 加载中（音频已静音）…' : 'mpegts.js 加载中…')
   }
 
-  let player
-  try {
-    player = mpegts.createPlayer(
-      {
+  const targetLatency = liveConfig().targetLatency
+  const liveSettings = isLive ? {
+    isLive: true,
+    liveBufferLatencyChasing: true,
+    liveBufferLatencyMaxLatency: Math.max(1.2, targetLatency + 0.9),
+    liveBufferLatencyMinRemain: Math.min(0.4, targetLatency * 0.6),
+    enableStashBuffer: false,
+    lazyLoad: false,
+  } : {}
+  const dataSource = isLive
+    ? {
+        type: 'mse',
+        isLive: true,
+        url: 'live-stream',
+        ...(disableMpegtsAudio ? { hasAudio: false } : {}),
+      }
+    : {
         type: 'mse',
         isLive: false,
         url: 'local-file',
         filesize: file.size,
         file,
         ...(disableMpegtsAudio ? { hasAudio: false } : {}),
-      },
+      }
+  let player
+  try {
+    player = mpegts.createPlayer(
+      dataSource,
       {
         enableWorker: false,
-        customLoader: FileBlobLoader,
+        customLoader: LoaderClass,
         enableStashBuffer: true,
         lazyLoad: true,
         lazyLoadMaxDuration: 30,
@@ -634,10 +1205,15 @@ async function startMpegtsSession(options = {}) {
         autoCleanupSourceBuffer: true,
         autoCleanupMaxBackwardDuration: 30,
         autoCleanupMinBackwardDuration: 10,
+        ...liveSettings,
       },
     )
   } catch (error) {
-    handlePlaybackError(error instanceof Error ? error.message : String(error))
+    if (isLive) {
+      handleLivePlaybackError(error instanceof Error ? error : new Error(String(error)))
+    } else {
+      handlePlaybackError(error instanceof Error ? error.message : String(error))
+    }
     return
   }
   mpegtsPlayer = player
@@ -656,7 +1232,7 @@ async function startMpegtsSession(options = {}) {
       if (hybridInfo) {
         audioText += ` ${hybridInfo.sampleRate} Hz ${hybridInfo.channels} ch`
       }
-    } else if (hybridFailed) {
+    } else if (hybridFailed || liveMutedAudio) {
       audioText = '音频已静音（WASM 解码失败）'
     } else if (displayInfo.audioCodec) {
       audioText = `音频 ${displayInfo.audioCodec}`
@@ -674,7 +1250,7 @@ async function startMpegtsSession(options = {}) {
       output: audioText,
     })
     const parts = [
-      currentFile?.name ?? '',
+      currentLive ? `直播 ${sourceName()}` : sourceName(),
       'mpegts.js',
       displayInfo.width && displayInfo.height ? `${displayInfo.width}×${displayInfo.height}` : '',
       fps,
@@ -726,6 +1302,21 @@ async function startMpegtsSession(options = {}) {
     if (mpegtsPlayer !== player) {
       return
     }
+    if (isLive) {
+      const liveCode = info && typeof info === 'object' && typeof info.liveCode === 'string'
+        ? info.liveCode
+        : undefined
+      if (liveCode) {
+        const error = new Error(info?.msg || 'Live stream error')
+        error.code = liveCode
+        if (Number.isFinite(info?.liveStatus)) error.status = info.liveStatus
+        handleMseLiveError(error)
+      } else {
+        const message = describeMpegtsError(mpegts, type, detail, info, videoTrack?.codec, true)
+        handleMseLiveError(new Error(message))
+      }
+      return
+    }
     handlePlaybackError(describeMpegtsError(mpegts, type, detail, info, videoTrack?.codec))
   })
   player.on(mpegts.Events.MEDIA_INFO, (info) => {
@@ -734,7 +1325,7 @@ async function startMpegtsSession(options = {}) {
     }
     lastMediaInfo = info
     refreshPlayerInfo(info)
-    setPlaybackStatus(mpegtsBaseStatus)
+    if (!isLive || !liveWaiting) setPlaybackStatus(mpegtsBaseStatus)
   })
   player.on(mpegts.Events.STATISTICS_INFO, (stats) => {
     if (mpegtsPlayer !== player || dom.mseVideo.paused) return
@@ -762,6 +1353,8 @@ async function startMpegtsSession(options = {}) {
         dom.btnPause.disabled = false
         setTransport(true, true)
         setPlaybackStatus('浏览器拦截了自动播放，请点击「继续」或视频控件播放')
+      } else if (isLive) {
+        handleMseLiveError(error instanceof Error ? error : new Error(String(error)))
       } else {
         handlePlaybackError(error instanceof Error ? error.message : String(error))
       }
@@ -777,7 +1370,12 @@ function handleWasmState(state) {
     const loadingLabel = state.videoCodec
       ? `WASM ${wasmCodecLabel(state.videoCodec)}`
       : `WASM ${state.audioCodec ? codecLabel(state.audioCodec) : ''} 音频`
-    setPlaybackStatus(`加载 ${loadingLabel} 解码器…`)
+    if (currentLive) {
+      setPlaybackStatus(`直播缓冲中…（加载 ${loadingLabel} 解码器）`)
+      setLiveBadge('buffering')
+    } else {
+      setPlaybackStatus(`加载 ${loadingLabel} 解码器…`)
+    }
     dom.playerOverlay.hidden = true
     dom.btnPause.disabled = true
     dom.btnStop.disabled = false
@@ -787,25 +1385,22 @@ function handleWasmState(state) {
     dom.btnStop.disabled = false
     wasmPaused = false
     const audioText = state.audioCodec ? codecLabel(state.audioCodec) : '无声'
-    let statusText
-    if (state.videoCodec === 'avs2') {
-      if (activeWasmInfo) {
-        activeWasmInfo.singleThread = Boolean(state.singleThread)
-        if (state.singleThread && state.threads === 1 && activeWasmInfo.threads > 1) {
-          activeWasmInfo.avs2Label = '单线程回退'
-        }
+    if (state.videoCodec === 'avs2' && activeWasmInfo) {
+      activeWasmInfo.singleThread = Boolean(state.singleThread)
+      if (state.singleThread && state.threads === 1 && activeWasmInfo.threads > 1) {
+        activeWasmInfo.avs2Label = '单线程回退'
       }
-      statusText = `WASM AVS2 ${activeWasmInfo?.avs2Label || (state.singleThread ? '单线程' : `${state.threads} 线程`)}播放中 · 音频 ${audioText}`
-    } else if (state.videoCodec === 'avsplus') {
-      statusText = `WASM AVS+ 播放中 · 音频 ${audioText}`
-    } else if (state.videoCodec === 'mpeg2') {
-      statusText = `WASM MPEG-2 播放中 · 音频 ${audioText}`
-    } else if (state.videoCodec === 'h264') {
-      statusText = `WASM H.264 播放中 · 音频 ${audioText}`
-    } else {
-      statusText = `WASM 音频播放中 · ${audioText}`
     }
-    setPlaybackStatus(statusText)
+    if (currentLive && liveWaiting) {
+      setPlaybackStatus('直播缓冲中…')
+      setLiveBadge('buffering')
+    } else {
+      const statusText = wasmPlaybackStatusText(
+        state.videoCodec, state.audioCodec, state.singleThread, state.threads,
+      )
+      setPlaybackStatus(currentLive ? `直播 · ${statusText}` : statusText)
+      if (currentLive) setLiveBadge('live')
+    }
     dom.playerOverlay.hidden = false
     if (state.videoCodec) {
       dom.playerOverlay.hidden = seekInProgress
@@ -819,6 +1414,7 @@ function handleWasmState(state) {
     setTransport(true, true)
     wasmPaused = true
     setPlaybackStatus('已暂停')
+    if (currentLive) setLiveBadge('stopped')
   }
 }
 
@@ -851,6 +1447,16 @@ function handleWasmStats(stats) {
   if (playbackEngine !== 'wasm' || !wasmPlayer) {
     return
   }
+  if (currentLive) {
+    liveWasmStats = stats
+    const rendered = stats.renderedFrames ?? 0
+    const audio = stats.audioFrames ?? 0
+    if (liveWaiting && liveSource?.status === 'buffering'
+      && (rendered > liveLastProgress.rendered || audio > liveLastProgress.audio)) {
+      showLivePlayingStatus()
+    }
+    liveLastProgress = { rendered, audio }
+  }
   if (stats.width) updateCanvasLabel()
   const hlgControl = dom.hlgBrightness
   const showHlg = stats.renderBackend === 'webgpu' && stats.hdrMode === 'HLG'
@@ -873,10 +1479,10 @@ function handleWasmStats(stats) {
       ? `${stats.audioSampleRate} Hz · ${stats.audioChannels} 声道`
       : '解析中'
     dom.playerOverlay.hidden = false
-    dom.playerOverlay.textContent = `${audioLabel} ${formatText} · 已调度 ${stats.audioFrames} 帧 · ${stats.elapsed.toFixed(1)} s`
+    dom.playerOverlay.textContent = `${currentLive ? 'LIVE · ' : ''}${audioLabel} ${formatText} · 已调度 ${stats.audioFrames} 帧 · ${stats.elapsed.toFixed(1)} s`
     dom.stagePlaceholder.hidden = false
     dom.stagePlaceholder.textContent = `WASM 音频播放中 · ${audioLabel} · ${formatText}`
-    dom.playerInfo.textContent = `${currentFile?.name ?? ''} · WASM 仅音频 · ${audioLabel} · 音频 ${stats.audioFrames} 帧 / 已播放 ${stats.elapsed.toFixed(1)} s`
+    dom.playerInfo.textContent = `${currentLive ? `直播 ${sourceName()}` : sourceName()} · WASM 仅音频 · ${audioLabel} · 音频 ${stats.audioFrames} 帧 / 已播放 ${stats.elapsed.toFixed(1)} s`
     return
   }
   const codecText = activeWasmInfo?.videoCodec
@@ -896,9 +1502,9 @@ function handleWasmStats(stats) {
     const hdrTag = stats.hdrMode
       ? ` · ${stats.hdrMode} · HDR 画布`
       : (stats.hdrRequested ? ` · ${stats.colorSpace.transfer === 16 ? 'PQ' : 'HLG'} 片源 · SDR 画布` : '')
-    dom.playerOverlay.textContent = `${stats.width}×${stats.height} ${stats.bitDepth}-bit · ${backend}${hdrTag}${deinterlaceTag}`
+    dom.playerOverlay.textContent = `${currentLive ? 'LIVE · ' : ''}${stats.width}×${stats.height} ${stats.bitDepth}-bit · ${backend}${hdrTag}${deinterlaceTag}`
     const audioFrames = stats.audioFrames > 0 ? ` · 音频 ${stats.audioFrames} 帧` : ''
-    dom.playerInfo.textContent = `${currentFile?.name ?? ''} · WASM ${codecText} · ${audioText} · 解码 ${stats.decodedFrames} 帧 / 渲染 ${stats.renderedFrames} ${deinterlaced ? '场' : '帧'}${audioFrames}`
+    dom.playerInfo.textContent = `${currentLive ? `直播 ${sourceName()}` : sourceName()} · WASM ${codecText} · ${audioText} · 解码 ${stats.decodedFrames} 帧 / 渲染 ${stats.renderedFrames} ${deinterlaced ? '场' : '帧'}${audioFrames}`
   } else {
     dom.playerOverlay.hidden = false
     dom.playerOverlay.textContent = `解码中… 已解码 ${stats.decodedFrames} 帧`
@@ -907,6 +1513,16 @@ function handleWasmStats(stats) {
 
 function handleWasmEnded() {
   if (playbackEngine !== 'wasm') {
+    return
+  }
+  if (currentLive) {
+    wasmPlayer = null
+    playbackEngine = null
+    activeWasmInfo = null
+    stopPlaybackInternal()
+    showStagePlaceholder('直播已结束，点击播放重新连接')
+    setPlaybackStatus('直播已结束')
+    setLiveBadge('stopped')
     return
   }
   const wasAudioOnly = Boolean(activeWasmInfo && !activeWasmInfo.videoCodec)
@@ -940,6 +1556,10 @@ function handleWasmError(error) {
   wasmPlayer = null
   playbackEngine = null
   activeWasmInfo = null
+  if (currentLive) {
+    handleLivePlaybackError(error)
+    return
+  }
   resetPlaybackUi()
   updatePlayerInfo()
   const message = error.code === 'AVS2_DPB_ALLOC_FAILED'
@@ -950,15 +1570,20 @@ function handleWasmError(error) {
 }
 
 async function startWasmPlayback(options = {}) {
-  const file = options.file ?? currentFile
+  const source = options.source ?? null
+  const activeSource = source ?? (currentLive && liveSource ? liveSource : null)
+  const isLive = Boolean(activeSource)
+  const file = options.file ?? (isLive ? null : currentFile)
   const videoTrack = selectedVideoTrack()
   playbackSeekBaseSeconds = options.seekBaseSeconds ?? 0
   const codec = resolveWasmVideoCodec()
-  if (!file) {
+  if (!file && !activeSource) {
     return
   }
   if (codec && !videoTrack) {
-    handlePlaybackError('未找到可用的视频轨道')
+    const message = '未找到可用的视频轨道'
+    if (currentLive) handleLivePlaybackError(new Error(message))
+    else handlePlaybackError(message)
     return
   }
   // AVS2 automatically falls back to the single-thread WASM module when
@@ -973,9 +1598,9 @@ async function startWasmPlayback(options = {}) {
     audioNote = '未选择可用音频轨，将静音播放'
   }
   if (!codec && !audioTrack) {
-    handlePlaybackError(
-      `当前轨道组合无可用的 WASM 解码内容：视频需 H.264 / AVS+ / AVS2 / MPEG-2，音频需 AC-3 / E-AC-3 / AAC / MPEG Audio${videoTrack ? `（当前视频为 ${codecLabel(videoTrack.codec)}）` : ''}`,
-    )
+    const message = `当前轨道组合无可用的 WASM 解码内容：视频需 H.264 / AVS+ / AVS2 / MPEG-2，音频需 AC-3 / E-AC-3 / AAC / MPEG Audio${videoTrack ? `（当前视频为 ${codecLabel(videoTrack.codec)}）` : ''}`
+    if (currentLive) handleLivePlaybackError(new Error(message))
+    else handlePlaybackError(message)
     return
   }
 
@@ -1002,13 +1627,15 @@ async function startWasmPlayback(options = {}) {
   dom.btnStop.disabled = false
   dom.btnPause.disabled = true
   setTransport(true)
-  const player = new WasmPlayer({
+  let player
+  player = new WasmPlayer({
     onLoading: showWasmLoading,
     onWarning(event) {
+      if (wasmPlayer !== player) return
       if (event.code === 'avs2-memory-fallback' && activeWasmInfo) {
         activeWasmInfo.threads = event.threads
         activeWasmInfo.avs2Label = `${event.threads} 线程（内存回退）`
-        setPlaybackStatus(`AVS2 内存不足，已降至 ${event.threads} 线程播放`)
+        setPlaybackStatus(`${currentLive ? '直播 · ' : ''}AVS2 内存不足，已降至 ${event.threads} 线程播放`)
       }
       if (event.code === 'audio-unavailable' && activeWasmInfo) {
         activeWasmInfo.audioCodec = null
@@ -1035,16 +1662,27 @@ async function startWasmPlayback(options = {}) {
     },
     deinterlace: dom.deinterlaceSelect.value,
     smoothing: dom.smoothingSelect.value,
-    onState: handleWasmState,
-    onStats: handleWasmStats,
-    onEnded: handleWasmEnded,
-    onError: handleWasmError,
+    onState: state => {
+      if (wasmPlayer === player) handleWasmState(state)
+    },
+    onStats: stats => {
+      if (wasmPlayer === player) handleWasmStats(stats)
+    },
+    onEnded: () => {
+      if (wasmPlayer === player) handleWasmEnded()
+    },
+    onError: error => {
+      if (wasmPlayer === player) handleWasmError(error)
+    },
   })
   player.setVolume(volumeLevel())
   wasmPlayer = player
   try {
     await player.start({
-      file,
+      file: file ?? undefined,
+      source: activeSource ?? undefined,
+      live: isLive,
+      liveConfig: isLive ? liveConfig() : undefined,
       videoTrack: codec ? videoTrack : null,
       videoCodec: codec,
       audioTrack,
@@ -1069,6 +1707,7 @@ async function seekTo(seconds) {
   if (
     seekInProgress
     || !currentFile
+    || currentLive
     || !Number.isFinite(fileDuration)
     || fileDuration <= 0
     || playbackEngine === null
@@ -1127,7 +1766,20 @@ async function seekTo(seconds) {
 }
 
 async function startPlayback() {
-  if (!currentFile || tracks.length === 0 || benchmarkRunning) {
+  if ((!currentFile && !currentLive) || tracks.length === 0 || benchmarkRunning) {
+    return
+  }
+  if (currentLive) {
+    if (!liveSource) {
+      await startLivePlayback({ preserveSelection: true })
+      updatePlaybackButtons()
+      return
+    }
+    const sequence = loadSequence
+    stopPlaybackInternal({ keepSource: true })
+    if (sequence !== loadSequence) return
+    await startLivePlaybackEngine(sequence)
+    updatePlaybackButtons()
     return
   }
   stopPlaybackInternal()
@@ -1146,7 +1798,7 @@ async function startPlayback() {
 }
 
 function updatePlaybackButtons() {
-  const active = playbackEngine !== null
+  const active = playbackEngine !== null || liveAttempt !== null || liveReconnectTimer !== null
   dom.btnPlay.disabled = active || !canPlayCurrentFile()
   dom.btnStop.disabled = !active
   if (!active) {
@@ -1157,9 +1809,20 @@ function updatePlaybackButtons() {
 async function togglePausePlayback() {
   if (playbackEngine === 'mpegts' && mpegtsPlayer) {
     if (mpegtsPaused || dom.mseVideo.paused) {
+      const player = mpegtsPlayer
       try {
-        await mpegtsPlayer.play()
+        await player.play()
+        if (player !== mpegtsPlayer) return
+        if (currentLive) {
+          const video = dom.mseVideo
+          const buffered = video.buffered
+          if (buffered.length) {
+            const end = buffered.end(buffered.length - 1)
+            if (end - video.currentTime > 1.2) video.currentTime = Math.max(0, end - 0.2)
+          }
+        }
       } catch (error) {
+        if (player !== mpegtsPlayer) return
         setPlaybackStatus(`继续播放失败：${error instanceof Error ? error.message : String(error)}`, 'error')
       }
     } else {
@@ -1173,9 +1836,16 @@ async function togglePausePlayback() {
 function resetFileState() {
   stopPlaybackInternal()
   currentFile = null
+  currentLive = null
   tracks = []
   fileDuration = null
   fileFirstVideoPts = null
+  setLiveMode(false)
+  setIcon(dom.metaIcon, 'file')
+  resetLiveMetrics()
+  liveTrackRestarts = { at: 0, count: 0 }
+  liveReconnectAttempt = 0
+  clearLiveReconnect()
   showFile(null)
   showPerformance()
   dom.fileMeta.hidden = true
@@ -1186,6 +1856,7 @@ function resetFileState() {
   dom.audioTrackSelect.disabled = true
   dom.trackTable.tBodies[0].replaceChildren()
   dom.probeMeta.textContent = ''
+  dom.benchStatus.textContent = '请先打开本地 MPEG-TS 文件'
   dom.benchDoVideo.disabled = true
   dom.benchDoAudio.disabled = true
   dom.btnPlay.disabled = true
@@ -1205,7 +1876,7 @@ function resetFileState() {
     dom.seekBar.disabled = true
   }
   if (dom.seekTime) dom.seekTime.textContent = '0:00 / 0:00'
-  showStagePlaceholder('选择 TS 文件后点击播放')
+  showStagePlaceholder('选择 TS 文件或直播流后点击播放')
   setPlaybackStatus('待机')
   updateTrackControlsState()
 }
@@ -1214,6 +1885,7 @@ async function handleFileSelected(file) {
   if (!file || benchmarkRunning) return
   const sequence = ++loadSequence
   resetFileState()
+  closeLiveDialog()
   currentFile = file
   dom.fileMeta.hidden = false
   dom.dropZone.hidden = true
@@ -1418,27 +2090,62 @@ function bindPlayerControls() {
     stopPlaybackAndResetStage()
   })
   dom.engineSelect.addEventListener('change', () => {
-    if (playbackEngine) stopPlaybackAndResetStage('已切换引擎，点击播放重新播放')
+    if (playbackEngine) {
+      if (currentLive) {
+        stopPlaybackAndResetStage('已切换引擎，正在重新连接直播…')
+        void startPlayback()
+      } else {
+        stopPlaybackAndResetStage('已切换引擎，点击播放重新播放')
+      }
+    }
     updateTrackControlsState()
   })
   dom.wasmCodecSelect.addEventListener('change', () => {
-    if (playbackEngine) stopPlaybackAndResetStage('已切换视频编码，点击播放重新播放')
+    if (playbackEngine) {
+      if (currentLive) {
+        stopPlaybackAndResetStage('已切换视频编码，正在重新连接直播…')
+        void startPlayback()
+      } else {
+        stopPlaybackAndResetStage('已切换视频编码，点击播放重新播放')
+      }
+    }
     updateTrackControlsState()
   })
   dom.threadsSelect.addEventListener('change', () => {
-    if (playbackEngine) stopPlaybackAndResetStage('已切换线程数，点击播放重新播放')
+    if (playbackEngine) {
+      if (currentLive) {
+        stopPlaybackAndResetStage('已切换线程数，正在重新连接直播…')
+        void startPlayback()
+      } else {
+        stopPlaybackAndResetStage('已切换线程数，点击播放重新播放')
+      }
+    }
     updateTrackControlsState()
   })
   dom.avs2ModeSelect.addEventListener('change', () => {
-    if (playbackEngine) stopPlaybackAndResetStage('已切换 AVS2 解码模式，点击播放重新播放')
+    if (playbackEngine) {
+      if (currentLive) {
+        stopPlaybackAndResetStage('已切换 AVS2 解码模式，正在重新连接直播…')
+        void startPlayback()
+      } else {
+        stopPlaybackAndResetStage('已切换 AVS2 解码模式，点击播放重新播放')
+      }
+    }
     updateTrackControlsState()
+  })
+  dom.liveBufferSelect.addEventListener('change', () => {
+    if (!currentLive || !playbackEngine) return
+    stopPlaybackAndResetStage('已切换直播缓冲，正在重新连接直播…')
+    void startPlayback()
   })
   dom.canvasResolution.addEventListener('change', updateCanvasResolution)
   new ResizeObserver(updateCanvasResolution).observe(dom.stage)
   window.addEventListener('resize', updateCanvasResolution)
   dom.renderBackendSelect.addEventListener('change', () => {
+    const restart = Boolean(currentLive && playbackEngine)
     if (playbackEngine) stopPlaybackAndResetStage('已切换渲染器，点击播放重新播放')
     replaceRenderCanvas()
+    if (restart) void startPlayback()
   })
   dom.hlgBrightness.addEventListener('change', () => {
     if (renderer?.backend !== 'webgpu') return
@@ -1484,13 +2191,28 @@ function bindPlayerControls() {
     }
   })
   dom.videoTrackSelect.addEventListener('change', () => {
-    if (playbackEngine) stopPlaybackAndResetStage('已切换视频轨，点击播放重新播放')
     resetTrackSelectionForVideo()
+    applyAutomaticEngine(selectedVideoTrack(), selectedAudioTrack())
     updateTrackControlsState()
+    if (playbackEngine) {
+      if (currentLive) {
+        stopPlaybackAndResetStage('已切换视频轨，正在重新连接直播…')
+        void startPlayback()
+      } else {
+        stopPlaybackAndResetStage('已切换视频轨，点击播放重新播放')
+      }
+    }
   })
   dom.audioTrackSelect.addEventListener('change', () => {
-    if (playbackEngine) stopPlaybackAndResetStage('已切换音频轨，点击播放重新播放')
     updateTrackControlsState()
+    if (playbackEngine) {
+      if (currentLive) {
+        stopPlaybackAndResetStage('已切换音频轨，正在重新连接直播…')
+        void startPlayback()
+      } else {
+        stopPlaybackAndResetStage('已切换音频轨，点击播放重新播放')
+      }
+    }
   })
 
   dom.mseVideo.addEventListener('loadeddata', () => {
@@ -1499,14 +2221,36 @@ function bindPlayerControls() {
       if (seekFrameRequest === null) releaseMsePicture()
     }
   })
-  dom.mseVideo.addEventListener('waiting', stopMseMonitor)
+  dom.mseVideo.addEventListener('waiting', () => {
+    stopMseMonitor()
+    if (playbackEngine !== 'mpegts' || !currentLive || mpegtsPaused) return
+    liveWaiting = true
+    setPlaybackStatus('直播缓冲中…')
+    setLiveBadge('buffering')
+  })
   dom.mseVideo.addEventListener('playing', () => {
     if (playbackEngine !== 'mpegts') return
     if (!dom.renderMetric.hidden) startMseMonitor()
     mpegtsPaused = false
     setTransport(true)
     dom.btnPause.disabled = false
-    setPlaybackStatus(mpegtsBaseStatus || 'mpegts.js 播放中')
+    if (currentLive) {
+      if (liveWaiting) showLivePlayingStatus()
+      else {
+        setPlaybackStatus(mpegtsBaseStatus || '直播播放中 · mpegts.js')
+        setLiveBadge('live')
+      }
+    } else {
+      setPlaybackStatus(mpegtsBaseStatus || 'mpegts.js 播放中')
+    }
+  })
+  dom.mseVideo.addEventListener('timeupdate', () => {
+    if (playbackEngine !== 'mpegts' || !currentLive) return
+    if (!dom.mseVideo.paused && liveWaiting && dom.mseVideo.currentTime > 0
+      && dom.mseVideo.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+      && liveSource?.status === 'buffering') {
+      showLivePlayingStatus()
+    }
   })
   dom.mseVideo.addEventListener('pause', () => {
     stopMseMonitor()
@@ -1514,6 +2258,7 @@ function bindPlayerControls() {
     mpegtsPaused = true
     setTransport(true, true)
     setPlaybackStatus('已暂停')
+    if (currentLive) setLiveBadge('stopped')
   })
   dom.mseVideo.addEventListener('ended', () => {
     stopMseMonitor()
@@ -1531,7 +2276,12 @@ function bindPlayerControls() {
     dom.btnStop.disabled = true
     dom.btnPlay.disabled = !canPlayCurrentFile()
     dom.playerOverlay.hidden = true
-    setPlaybackStatus('播放完成')
+    if (currentLive) {
+      setPlaybackStatus('直播已结束')
+      setLiveBadge('stopped')
+    } else {
+      setPlaybackStatus('播放完成')
+    }
   })
   dom.mseVideo.addEventListener('error', () => {
     if (playbackEngine !== 'mpegts') return
@@ -1539,8 +2289,11 @@ function bindPlayerControls() {
     let message = '视频播放出错'
     if (code === MediaError.MEDIA_ERR_DECODE) message = '浏览器解码视频失败'
     else if (code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) message = '当前浏览器不支持该媒体格式（或编码）'
-    else if (code === MediaError.MEDIA_ERR_NETWORK) message = '读取本地文件失败'
-    handlePlaybackError(message)
+    else if (code === MediaError.MEDIA_ERR_NETWORK) {
+      message = currentLive ? '直播流读取失败' : '读取本地文件失败'
+    }
+    if (currentLive) handleLivePlaybackError(new Error(message))
+    else handlePlaybackError(message)
   })
 }
 
@@ -1560,6 +2313,7 @@ function init() {
   cacheDom()
   defaultAudioHelp = dom.audioRoute.textContent
   initAppearance()
+  bindLiveDialog({ onStart: startLiveFromDialog })
   bindControls({
     seek: seekTo,
     changeVolume(volume) {
@@ -1567,7 +2321,7 @@ function init() {
       wasmPlayer?.setVolume(volume)
     },
     beforeTabChange() {
-      if (playbackEngine) stopPlaybackAndResetStage()
+      if (playbackEngine || liveAttempt || liveReconnectTimer !== null) stopPlaybackAndResetStage()
     },
   })
   dom.playerTab.addEventListener('click', () => {
@@ -1577,12 +2331,15 @@ function init() {
     if (!benchmarkRunning) updateTrackControlsState()
   })
   initCapabilities()
-  bindDropZone(handleFileSelected)
+  bindDropZone(handleFileSelected, () => openLiveDialog())
   bindPlayerControls()
   bindBenchmarkControls()
   resetFileState()
   showFullscreenChrome = bindFullscreen(() => seekDragging || seekInProgress)
-  setInterval(() => updateSeekDisplay(), 200)
+  setInterval(() => {
+    updateSeekDisplay()
+    updateLiveMetrics()
+  }, 200)
 }
 
 if (document.readyState === 'loading') {
