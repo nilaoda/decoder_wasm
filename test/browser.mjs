@@ -59,8 +59,16 @@ test('Offline WASM playback renders video, seeks, stops and releases its workers
   const audioSessionType = () => page.evaluate(() => navigator.audioSession.type)
   await page.setInputFiles('#fileInput', { name: 'test.ts', mimeType: 'video/mp2t', buffer: ts })
   await page.selectOption('#engineSelect', 'wasm')
+  await page.selectOption('#deinterlaceSelect', 'force')
   await page.click('#btnPlay')
   await page.waitForFunction(() => document.querySelector('#playerOverlay').textContent.includes('160×120'))
+  // A fast decoder still delivers 25 pictures per second to a paced queue.
+  // The two field submissions per picture count only towards render rate.
+  await page.waitForFunction(() => {
+    const decoded = Number(document.querySelector('#decodeRate').textContent)
+    const rendered = Number(document.querySelector('#renderRate').textContent)
+    return decoded >= 22 && decoded <= 28 && rendered >= 44 && rendered <= 56
+  })
   assert.equal(page.workers().length, 2)
   assert.equal(await audioSessionType(), 'playback')
   await page.click('#btnPause')

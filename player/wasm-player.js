@@ -13,7 +13,8 @@ import { TsStreamParser, estimateFrameDurationTicks } from './ts-utils.js'
 const TICKS_PER_SECOND = 90000
 const READ_CHUNK_SIZE = 1024 * 1024
 const MAX_DISPLAY_QUEUE = 4
-const RENDER_WINDOW_MS = 2000
+const STATS_INTERVAL_MS = 300
+const RATE_WINDOW_MS = 2000
 const DROP_GRACE_TICKS = 0.020 * TICKS_PER_SECOND
 const VIDEO_ES_QUEUE_LIMIT = 80
 const AUDIO_ES_QUEUE_LIMIT = 300
@@ -209,11 +210,10 @@ export class WasmPlayer {
       lastPresentation: null,
       bytesRead: 0,
       statsLastAt: 0,
-      renderSamples: [],
+      rateSamples: [],
       videoBytes: 0,
       audioBytes: 0,
       intervalFrames: 0,
-      intervalDecodeMs: 0,
       intervalCopyMs: 0,
       intervalRenderMs: 0,
       intervalRenders: 0,
@@ -467,6 +467,7 @@ export class WasmPlayer {
     session.videoEsQueue.length = 0
     session.audioEsQueue.length = 0
     session.displayQueue.length = 0
+    session.statsLastAt = 0
     session.clock.reset()
     session.ptsSamples.length = 0
     session.basePts = session.lastVideoTimestamp = session.firstVideoTimestamp = null
@@ -533,7 +534,6 @@ export class WasmPlayer {
               }
               session.videoBytes = response.heapBytes
               session.intervalFrames += response.frames.length
-              session.intervalDecodeMs += response.decodeMs
               session.intervalCopyMs += response.copyMs ?? 0
               for (const frame of response.frames) this.#enqueueDecodedFrame(session, frame)
               continue
@@ -900,27 +900,32 @@ export class WasmPlayer {
       return
     }
     const now = performance.now()
-    const samples = session.renderSamples
+    const samples = session.rateSamples
     if (session.statsLastAt === 0) {
       session.statsLastAt = now
       samples.length = 0
     }
+    // davs2 threads keep decoding between worker requests. Measure completed
+    // pictures over wall time, excluding the queue filled before first draw.
     if (session.renderedFrames && !samples.length) {
-      samples.push({ time: now, count: session.renderedFrames })
+      samples.push({ time: now, decoded: session.decodedFrames, rendered: session.renderedFrames })
     }
-    if (now - session.statsLastAt < 300) return
+    if (now - session.statsLastAt < STATS_INTERVAL_MS) return
     session.statsLastAt = now
+    let decodeFps = null
     let renderedFps = 0
-    if (samples.length && now > samples[0].time) {
-      while (samples.length > 1 && now - samples[1].time >= RENDER_WINDOW_MS) samples.shift()
+    if (samples.length && now - samples[0].time >= STATS_INTERVAL_MS) {
+      while (samples.length > 1 && now - samples[1].time >= RATE_WINDOW_MS) samples.shift()
       const first = samples[0]
-      renderedFps = 1000 * (session.renderedFrames - first.count) / (now - first.time)
-      samples.push({ time: now, count: session.renderedFrames })
+      const seconds = (now - first.time) / 1000
+      decodeFps = (session.decodedFrames - first.decoded) / seconds
+      renderedFps = (session.renderedFrames - first.rendered) / seconds
+      samples.push({ time: now, decoded: session.decodedFrames, rendered: session.renderedFrames })
     }
     const frame = session.lastFrame
     this.onStats?.({
       audioOnly: session.audioOnly,
-      decodeFps: session.intervalDecodeMs > 0 ? 1000 * session.intervalFrames / session.intervalDecodeMs : null,
+      decodeFps,
       frameCopyMs: session.pooled && session.intervalFrames ? session.intervalCopyMs / session.intervalFrames : null,
       renderSubmitMs: session.intervalRenders ? session.intervalRenderMs / session.intervalRenders : null,
       heapBytes: session.videoBytes + session.audioBytes,
@@ -951,7 +956,6 @@ export class WasmPlayer {
         : Math.max(0, session.ctx.currentTime - session.startCtxTime),
     })
     session.intervalFrames = 0
-    session.intervalDecodeMs = 0
     session.intervalCopyMs = 0
     session.intervalRenderMs = 0
     session.intervalRenders = 0

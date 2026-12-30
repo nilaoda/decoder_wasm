@@ -102,7 +102,7 @@
             <span id="playbackStatus" role="status">待机</span>
           </div>
           <dl class="readings">
-            <div title="WASM 视频输出帧数除以解码及帧整理耗时"><dt>解码吞吐</dt><dd><b id="decodeRate">—</b> fps</dd><canvas id="decodePlot"></canvas></div>
+            <div title="最近约 2 秒内进入播放队列的视频帧数除以实际经过时间。最大解码速度请查看性能测试。"><dt>解码输出</dt><dd><b id="decodeRate">—</b> fps</dd><canvas id="decodePlot"></canvas></div>
             <div id="renderMetric" title="最近约 2 秒的平均提交速度。WASM 统计绘制提交，MSE 统计提交给浏览器合成器的画面。实际显示节奏受 GPU 和屏幕刷新率影响。"><dt id="renderLabel">绘制提交</dt><dd><b id="renderRate">—</b> <span id="rateUnit">fps</span></dd><canvas id="renderPlot"></canvas></div>
             <div><dt id="dropLabel">丢帧</dt><dd><b id="dropped">—</b></dd></div>
             <div title="音视频解码 Worker 的 WASM 线性内存总量"><dt>WASM 内存</dt><dd><b id="heap">—</b> MiB</dd></div>

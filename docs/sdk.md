@@ -41,6 +41,7 @@ async function start(url, live) {
 - `onStats` 的 `renderBackend` 表示实际后端，纯音频时为 `null`。`hdrRequested` 表示识别到符合条件的 HDR 片源，`hdrMode` 为画布启用的 `'HLG'`、`'PQ'` 或 `null`。屏幕实际亮度取决于设备与系统设置。
 - AVS2 默认使用 `threads: 'auto'`。浏览器报告 1、2–4、5–7、8–11、12 个及以上逻辑处理器时，分别选用 1、2、4、6、8 线程。可传入 1–8 手动指定。缺少跨源隔离或共享内存时回退到单线程。
 - AVS2 多线程播放在首次出画前若无法分配解码帧缓冲区，超过 2 线程时自动降到 2 线程重试一次。成功后 `onWarning` 返回 `avs2-memory-fallback` 和实际线程数 `threads`。若仍无法分配，`onError` 的错误码为 `AVS2_DPB_ALLOC_FAILED`。
+- `onStats` 的 `decodeFps` 为最近约 2 秒内 `decodedFrames` 的增量除以实际经过的秒数，统计进入播放队列的帧。纯音频和采样不足时返回 `null`。暂停恢复和时间戳中断后重新采样。
 - `onStats` 的 `frameCopyMs` 表示 AVS2 使用缓冲池时每帧平均画面整理耗时（含 WebGPU 的纹理打包），`renderSubmitMs` 表示每次纹理上传和绘制提交的平均耗时，单位均为毫秒，无相应数据时为 `null`。GPU 异步执行时间另计。
 - 支持 Audio Session API 且宿主使用 `auto` 时，播放器为有音轨的 Web Audio 播放请求 `playback`，最后一个实例停止或结束时恢复 `auto`。宿主显式设置的其他会话类型优先。
 - `player.pause()` 暂停，`await player.play()` 继续。音量范围为 0 到 1，静音使用 `setMuted(true)`。
