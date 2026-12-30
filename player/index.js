@@ -3,7 +3,7 @@ import { openTsSource } from './source.js'
 import { TsProbe, TsStreamParser, readFirstPesTiming } from './ts-utils.js'
 import { findSeekKeyframe, readTsDuration, resolveSeek } from './ts-seek.js'
 import { autoAvs2Threads, WasmPlayer } from './wasm-player.js'
-import { YuvRenderer } from './yuv-renderer.js'
+import { createVideoRenderer } from './yuv-renderer.js'
 
 export { createDecoder, loadDecoder, DecoderError } from '../src/decoder.js'
 export { createAudioRemuxer, isAacTranscodeSupported } from './audio-remuxer.js'
@@ -79,7 +79,7 @@ export async function createWasmPlayer(options = {}) {
     renderer = engine.renderer = null
   }
 
-  function configure(videoTrack, audioTrack, config) {
+  async function configure(videoTrack, audioTrack, config, abort) {
     const videoCodec = videoKinds[videoTrack?.codec]
     if (videoTrack && !videoCodec) throw new RangeError(`Unsupported video codec: ${videoTrack.codec}`)
     if (audioTrack && !audioCodecs.includes(audioTrack.codec)) {
@@ -87,9 +87,20 @@ export async function createWasmPlayer(options = {}) {
       audioTrack = null
     }
     if (!videoTrack && !audioTrack) throw new Error('No supported tracks selected')
+    if (renderer?.error) {
+      renderer.dispose()
+      renderer = engine.renderer = null
+    }
     if (videoTrack && !renderer) {
       if (!canvas) throw new TypeError('Video playback requires a canvas')
-      renderer = new YuvRenderer(canvas)
+      const next = await createVideoRenderer(canvas, {
+        backend: options.renderBackend, signal: abort, onWarning,
+      })
+      if (abort?.aborted || destroyed) {
+        next.dispose()
+        throw new DOMException('Source changed', 'AbortError')
+      }
+      renderer = next
       engine.renderer = renderer
     }
     const threads = config.threads === 'auto' || config.threads == null
@@ -133,7 +144,8 @@ export async function createWasmPlayer(options = {}) {
       const audio = config.audioTrack ?? (config.audioPid === undefined
         ? availableAudio.find(track => audioCodecs.includes(track.codec)) ?? availableAudio[0]
         : selectTrack(info.audio, config.audioPid))
-      configure(video, audio, config)
+      await configure(video, audio, config, abort)
+      abort.throwIfAborted()
       return info
     } catch (error) {
       if (current === generation) stop()
@@ -201,7 +213,9 @@ export async function createWasmPlayer(options = {}) {
   signal?.addEventListener('abort', destroy, { once: true })
   try {
     if (options.source) await open(options.source)
-    else if (options.videoTrack || options.audioTrack) configure(options.videoTrack, options.audioTrack, options)
+    else if (options.videoTrack || options.audioTrack) {
+      await configure(options.videoTrack, options.audioTrack, options, signal)
+    }
   } catch (error) {
     destroy()
     throw error

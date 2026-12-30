@@ -916,8 +916,9 @@ export class WasmPlayer {
       bitDepth: frame?.bitDepth ?? 0,
       deinterlaced: Boolean(session.lastPresentation?.deinterlace),
       deinterlaceMode: session.deinterlace,
-      hdrMode: this.renderer?.hdrMode ?? null,
-      hdrRequested: Boolean(this.renderer?.hdrRequested),
+      renderBackend: session.audioOnly ? null : this.renderer?.backend ?? null,
+      hdrMode: frame ? this.renderer?.hdrMode ?? null : null,
+      hdrRequested: Boolean(frame && this.renderer?.hdrRequested),
       elapsed: session.startCtxTime === null
         ? 0
         : Math.max(0, session.ctx.currentTime - session.startCtxTime),

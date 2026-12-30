@@ -176,6 +176,9 @@ export interface MediaInfo {
   singleThread?: boolean
 }
 export interface PlayerStats extends MediaInfo {
+  renderBackend: 'webgl2' | 'webgpu' | null
+  hdrMode: 'HLG' | 'PQ' | null
+  hdrRequested: boolean
   audioOnly: boolean
   renderedFrames: number
   decodedFrames: number
@@ -204,6 +207,7 @@ export interface PlayOptions extends SourceOptions {
 }
 export interface PlayerOptions extends PlayOptions {
   canvas?: HTMLCanvasElement
+  renderBackend?: 'webgl2' | 'webgpu'
   source?: TsInput | TsSource
   workerUrl?: string | URL
   wasmBaseUrl?: string | URL

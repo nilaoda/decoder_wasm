@@ -107,6 +107,74 @@ test('Offline WASM playback renders video, seeks, stops and releases its workers
   assert.deepEqual(errors, [])
 })
 
+test('HLG adapts highlights to the display and redraws a paused frame', async t => {
+  const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
+  await page.goto(url)
+  const pixels = await page.evaluate(async () => {
+    const { createVideoRenderer } = await import('../player/yuv-renderer.js')
+    const display = new EventTarget()
+    display.matches = false
+    const matchMedia = window.matchMedia.bind(window)
+    window.matchMedia = query => query === '(dynamic-range: high)' ? display : matchMedia(query)
+    const canvas = document.createElement('canvas')
+    const renderer = await createVideoRenderer(canvas)
+    try {
+      const plane = (size, value) => ({
+        width: size, height: size, data: new Uint16Array(size * size).fill(value),
+      })
+      renderer.render({
+        width: 4, height: 4, bitDepth: 10,
+        colorSpace: { colourDescription: true, primaries: 9, matrix: 8, transfer: 14 },
+        planes: [plane(4, 764), plane(2, 510), plane(2, 534)],
+      })
+      if (renderer.backend !== 'webgpu' || !renderer.hdrMode) return null
+      const output = document.createElement('canvas').getContext('2d')
+      function sample() {
+        output.drawImage(canvas, 0, 0)
+        return [...output.getImageData(1, 1, 1, 1).data]
+      }
+      const sdr = sample()
+      display.matches = true
+      display.dispatchEvent(new Event('change'))
+      const hdr = sample()
+      renderer.hlgBrightness = 'sdr'
+      renderer.redrawHlg()
+      return { sdr, hdr, manual: sample() }
+    } finally {
+      window.matchMedia = matchMedia
+      renderer.dispose()
+    }
+  })
+  if (!pixels) return t.skip('requires an extended WebGPU canvas')
+  const [red, green, blue] = pixels.sdr
+  assert.ok(red > blue && blue > green && green > 200 && green < 245, pixels.sdr.join(','))
+  assert.ok(pixels.hdr[1] > green)
+  assert.deepEqual(pixels.manual, pixels.sdr)
+})
+
+test('Default video backend falls back when WebGPU has no adapter', async t => {
+  const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
+  await page.goto(url)
+  const results = await page.evaluate(async () => {
+    const { createPlayer } = await import('../player/index.js')
+    let requests = 0
+    Object.defineProperty(navigator, 'gpu', {
+      value: { async requestAdapter() { requests++; return null } },
+    })
+    const warnings = []
+    for (const renderBackend of [undefined, 'webgl2']) {
+      const canvas = document.createElement('canvas')
+      const player = await createPlayer({
+        canvas, renderBackend, videoTrack: { codec: 'mpeg2', pid: 256 },
+        onWarning: event => warnings.push(event.code),
+      })
+      player.destroy()
+    }
+    return { requests, warnings }
+  })
+  assert.deepEqual(results, { requests: 1, warnings: ['webgpu-fallback'] })
+})
+
 test('Playback skips an invalid AC-3 packet and schedules the following audio', { timeout: 20000 }, async t => {
   const audio = execFileSync(process.env.FFMPEG_BIN || 'ffmpeg', [
     '-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',

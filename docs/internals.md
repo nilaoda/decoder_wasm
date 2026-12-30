@@ -44,7 +44,8 @@ player/
   wasm-player.js        WASM 播放引擎（WebAudio 时钟 + 视频队列，支持仅音频）
   remux-loader.js       mpegts.js 音频转码重封装 loader（AC-3/E-AC-3 → AAC，流式重写 TS）
   ts-seek.js            TS 首尾 PCR 时长计算与视频关键帧定位（seek 用）
-  yuv-renderer.js       WebGL2 YUV420P 8/10-bit 渲染器
+  yuv-renderer.js       渲染后端选择与 WebGL2 回退
+  webgpu-renderer.js    WebGPU YUV420P 8/10-bit 渲染、去隔行与 HLG/PQ 转换
 demo/
   index.html            拖放 TS 文件播放 + 纯解码性能测试演示页
   coi-serviceworker.js  注册 Service Worker，处理安装、离线状态和更新提示

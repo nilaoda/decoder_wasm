@@ -2,7 +2,18 @@
 // Plane uploads honour stride via UNPACK_ROW_LENGTH; colour conversion uses
 // limited-range BT.709 for 8-bit and limited-range BT.2020 for 10-bit.
 
-const MAX_CANVAS_WIDTH = 1920
+export function resizeVideoCanvas(canvas, frame, maxWidth) {
+  // Standalone WebGL callers historically cap only the width.
+  const scale = maxWidth == null
+    ? Math.min(1, 1920 / frame.width)
+    : Math.min(1, maxWidth / frame.width, maxWidth * 9 / 16 / frame.height)
+  const width = Math.max(1, Math.round(frame.width * scale))
+  const height = Math.max(1, Math.round(frame.height * scale))
+  if (canvas.width === width && canvas.height === height) return false
+  canvas.width = width
+  canvas.height = height
+  return true
+}
 
 const VERTEX_SHADER = `#version 300 es
 layout(location = 0) in vec2 aPos;
@@ -220,8 +231,34 @@ export function enableHdrOutput(gl, space) {
   return false
 }
 
+export function hdrSourceMode({ colorSpace: color, bitDepth }) {
+  if (bitDepth !== 10 || !color?.colourDescription || color.primaries !== 9
+      || color.matrix !== 8 || color.fullRange) return null
+  if (color.transfer === 16) return 'PQ'
+  if (color.transfer === 14) return 'HLG'
+  return null
+}
+
+export async function createVideoRenderer(canvas, { backend = 'webgpu', signal, onWarning } = {}) {
+  signal?.throwIfAborted()
+  if (backend === 'webgpu') {
+    try {
+      const { createWebGpuRenderer } = await import('./webgpu-renderer.js')
+      return await createWebGpuRenderer(canvas, signal)
+    } catch (error) {
+      signal?.throwIfAborted()
+      onWarning?.({ code: 'webgpu-fallback', error })
+    }
+  } else if (backend !== 'webgl2') {
+    throw new RangeError('Expected webgl2 or webgpu')
+  }
+  return new YuvRenderer(canvas)
+}
+
 export class YuvRenderer {
   constructor(canvas) {
+    this.backend = 'webgl2'
+    this.maxWidth = null
     this.canvas = canvas
     const gl = canvas.getContext('webgl2', {
       alpha: false,
@@ -270,22 +307,28 @@ export class YuvRenderer {
     this.hasPrevY = false
   }
 
+  setCanvasLimit(maxWidth) {
+    if (this.maxWidth === maxWidth) return
+    this.maxWidth = maxWidth
+    if (this.lastUploadedFrame) this.render(this.lastUploadedFrame, this.lastOptions)
+  }
+
   render(frame, options = {}) {
+    this.lastOptions = options
     const gl = this.gl
     const bitDepth = frame.bitDepth <= 8 ? 8 : 10
     const deinterlace = Boolean(options.deinterlace && bitDepth === 8)
     const field = options.field === 1 ? 1 : 0
-    if (frame.width !== this.lastWidth || frame.height !== this.lastHeight) {
-      const scale = Math.min(1, MAX_CANVAS_WIDTH / frame.width)
-      this.canvas.width = Math.max(1, Math.round(frame.width * scale))
-      this.canvas.height = Math.max(1, Math.round(frame.height * scale))
+    if (resizeVideoCanvas(this.canvas, frame, this.maxWidth)) {
       gl.viewport(0, 0, this.canvas.width, this.canvas.height)
+    }
+    if (frame.width !== this.lastWidth || frame.height !== this.lastHeight) {
       this.lastWidth = frame.width
       this.lastHeight = frame.height
       this.#resetYTextures()
     }
 
-    this.#applyOutputColorSpace(frame, bitDepth)
+    this.#applyOutputColorSpace(frame)
     const program = this.#getProgram(deinterlace ? '8-deinterlace' : bitDepth)
     // Field rendering draws the same decoded frame twice (top and bottom
     // field); skip redundant YUV texture uploads for the second draw.
@@ -328,25 +371,19 @@ export class YuvRenderer {
     gl.bindVertexArray(null)
   }
 
-  #applyOutputColorSpace(frame, bitDepth) {
-    const color = frame.colorSpace
-    const isHdr = bitDepth === 10
-      && Boolean(color?.colourDescription)
-      && color.primaries === 9
-      && (color.transfer === 14 || color.transfer === 16)
-      && color.matrix === 8
-      && !color.fullRange
-    this.hdrRequested = isHdr
-    const requested = isHdr ? (color.transfer === 16 ? 'rec2100-pq' : 'rec2100-hlg') : 'srgb'
+  #applyOutputColorSpace(frame) {
+    const mode = hdrSourceMode(frame)
+    this.hdrRequested = Boolean(mode)
+    const requested = mode ? 'rec2100-' + mode.toLowerCase() : 'srgb'
     if (requested === this.requestedColorSpace) return
     this.requestedColorSpace = requested
-    if (!isHdr) {
+    if (!mode) {
       if (this.hdrMode) resetHdrOutput(this.gl)
       this.hdrMode = null
       return
     }
     const enabled = enableHdrOutput(this.gl, requested)
-    this.hdrMode = enabled ? (color.transfer === 16 ? 'PQ' : 'HLG') : null
+    this.hdrMode = enabled ? mode : null
   }
 
   #getProgram(key) {
