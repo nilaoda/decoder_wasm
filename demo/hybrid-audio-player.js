@@ -5,7 +5,7 @@
 
 import { createPlaybackAudio } from '../player/playback-audio.js'
 import { DecoderWorkerClient } from '../player/decoder-client.js'
-import { TsStreamParser, readLastPesTiming } from '../player/ts-utils.js'
+import { TsStreamParser, readFirstPesTiming, readLastPesTiming } from '../player/ts-utils.js'
 
 const TICKS_PER_SECOND = 90000
 const READ_CHUNK_SIZE = 1024 * 1024
@@ -35,7 +35,7 @@ export class HybridAudioPlayer {
     if (current) current.gain.gain.setTargetAtTime(volume, current.ctx.currentTime, 0.01)
   }
 
-  async start({ file, audioTrack, videoTimingPromise, videoPid = null, audioOffsetMs = 0 }) {
+  async start({ file, audioTrack, videoPid = null, audioOffsetMs = 0 }) {
     this.stop()
     if (!this.video || !file || !audioTrack) {
       throw new Error('缺少视频元素或音频轨信息')
@@ -44,6 +44,7 @@ export class HybridAudioPlayer {
     const { ctx, gain, resumePromise, releaseAudioSession } = createPlaybackAudio(this.volume, true)
     const state = {
       stopped: false,
+      controller: new AbortController(),
       ctx,
       gain,
       releaseAudioSession,
@@ -69,6 +70,10 @@ export class HybridAudioPlayer {
     }
     this.state = state
     this.#attachVideoEvents(state)
+    const { signal } = state.controller
+    const videoTiming = Number.isInteger(videoPid)
+      ? readFirstPesTiming(file, videoPid, { signal }).catch(() => null)
+      : null
 
     try {
       await resumePromise
@@ -78,12 +83,7 @@ export class HybridAudioPlayer {
       await worker.ready
       if (!this.#isCurrent(state)) return
 
-      let timing = null
-      try {
-        timing = await videoTimingPromise
-      } catch {
-        timing = null
-      }
+      const timing = await videoTiming
       if (!this.#isCurrent(state)) return
       if (Number.isFinite(timing?.dts)) {
         state.originPts = timing.dts
@@ -91,7 +91,7 @@ export class HybridAudioPlayer {
         state.originPts = timing.pts
       }
       if (Number.isInteger(videoPid) && state.originPts !== null) {
-        state.durationPromise = readLastPesTiming(file, videoPid)
+        state.durationPromise = readLastPesTiming(file, videoPid, { signal })
           .then((last) => {
             if (!last || !Number.isFinite(last.pts)) return null
             const seconds = (last.pts - state.originPts) / TICKS_PER_SECOND
@@ -113,6 +113,7 @@ export class HybridAudioPlayer {
       return
     }
     state.stopped = true
+    state.controller.abort()
     state.releaseAudioSession?.()
     this.state = null
     if (state.handlers && this.video) {
@@ -305,7 +306,7 @@ export class HybridAudioPlayer {
           return
         }
         const end = Math.min(state.file.size, pipeline.position + READ_CHUNK_SIZE)
-        const buffer = await state.file.slice(pipeline.position, end).arrayBuffer()
+        const buffer = await state.file.slice(pipeline.position, end).arrayBuffer(state.controller.signal)
         if (!this.#isPipeline(state, pipeline) || state.seeking) return
         pipeline.position = end
         pipeline.parser.push(new Uint8Array(buffer))

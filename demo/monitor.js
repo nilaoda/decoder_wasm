@@ -106,8 +106,8 @@ export function showFile(file, duration) {
   dom.benchOpen.hidden = Boolean(file)
   if (!file) return
   showRows(dom.fileDetails, [
-    ['容器', 'MPEG-TS'],
-    ['大小', formatBytes(file.size)],
+    ['容器', file.sequentialUrl ? 'MPEG-TS · 顺序播放，不支持拖动' : 'MPEG-TS'],
+    ['大小', file.size && formatBytes(file.size)],
     ['时长', duration > 0 && formatPlaybackTime(duration)],
     ['平均码率', duration > 0 && (file.size * 8 / duration / 1e6).toFixed(2) + ' Mbps'],
   ])

@@ -409,6 +409,26 @@ dialog#streamDialog::backdrop { background: #05060ac9; backdrop-filter: blur(2px
 #streamForm h2 { font-size: 16px; }
 #streamForm h2 i { color: var(--accent); }
 #streamForm .field { grid-template-columns: 1fr; gap: 8px; }
+.stream-modes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: var(--control);
+  padding: 3px;
+  border-radius: 8px;
+}
+.stream-modes label { position: relative; cursor: pointer; }
+.stream-modes input { position: absolute; opacity: 0; }
+.stream-modes span {
+  display: block;
+  padding: 8px 0;
+  border-radius: 6px;
+  color: var(--soft);
+  text-align: center;
+  font-size: 13px;
+}
+.stream-modes input:checked + span { background: var(--surface); color: var(--accent); font-weight: 600; }
+.stream-modes input:focus-visible + span { outline: 2px solid var(--action); }
+.stream-modes:has(:disabled) { opacity: .65; }
 #streamUrlInput {
   width: 100%;
   height: 44px;

@@ -557,3 +557,57 @@ test('Live MSE remux stream reconnects with a fresh session and keeps AAC audio'
   assert.equal(live.requests, requests)
   assert.deepEqual(errors, [])
 })
+
+test('Network recordings seek over Range or play once when the server ignores Range', { timeout: 35000 }, async t => {
+  const ts = execFileSync(process.env.FFMPEG_BIN || 'ffmpeg', [
+    '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=25',
+    '-t', '5', '-c:v', 'mpeg2video', '-b:v', '2M', '-g', '12', '-muxrate', '3M', '-f', 'mpegts', 'pipe:1',
+  ], { maxBuffer: 4 * 1024 * 1024 })
+  const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
+  await page.goto(url)
+  const tail = Promise.withResolvers()
+  const ranges = []
+  let sequential = 0
+  await page.route('**/movie?*', async route => {
+    if (route.request().url().includes('plain')) {
+      sequential++
+      return route.fulfill({ status: 200, body: ts })
+    }
+    const [, start, last] = /bytes=(\d+)-(\d+)/.exec(route.request().headers().range)
+    const end = Math.min(Number(last) + 1, ts.length)
+    ranges.push(Number(start))
+    // Hold the packet-aligned tail probe while the player reads from the start.
+    if (end === ts.length && Number(start) % 188 === 0) await tail.promise
+    return route.fulfill({
+      status: 206,
+      headers: { 'Content-Range': `bytes ${start}-${end - 1}/${ts.length}` },
+      body: ts.subarray(Number(start), end),
+    })
+  })
+  async function play(query) {
+    await page.click('[data-open-live]:visible')
+    await page.fill('#streamUrlInput', new URL('movie?token=' + query, url).href)
+    await page.press('#streamUrlInput', 'Enter')
+    await page.waitForFunction(() => !document.querySelector('#streamDialog').open
+      && document.querySelector('#playerOverlay').textContent.includes('320×180'))
+    assert.equal(await page.isVisible('#liveBadge'), false)
+    assert.equal(await page.locator('#dropTitle').textContent(), url + 'movie?token=***')
+  }
+  await play('seekable')
+  assert.equal(await page.isDisabled('#seekBar'), true)
+  tail.resolve()
+  await page.waitForFunction(() => !document.querySelector('#seekBar').disabled)
+  assert.ok(ranges.some(start => start > 0))
+  await page.locator('#seekBar').fill('2')
+  await page.waitForFunction(() => Number(document.querySelector('#seekBar').value) >= 2
+    && !document.querySelector('#seekBar').disabled)
+  await page.click('#btnStop')
+  await play('plain')
+  assert.equal(await page.isDisabled('#seekBar'), true)
+  await page.waitForFunction(() => document.querySelector('#playbackStatus').textContent === '播放完成')
+  assert.equal(sequential, 1)
+  await page.click('#btnPlay')
+  await page.waitForFunction(() => document.querySelector('#playbackStatus').textContent.includes('播放中'))
+  await page.click('#btnStop')
+  assert.equal(sequential, 2)
+})

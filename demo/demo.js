@@ -9,6 +9,7 @@ import {
   audioCodecs, createLiveRemuxAudioLoader, createLiveTsLoader, createRemuxAudioLoader,
   isAacTranscodeSupported, openLiveTsSource, redactUrl,
 } from '../player/index.js'
+import { openHttpInput, openTsSource } from '../player/source.js'
 import { HybridAudioPlayer } from './hybrid-audio-player.js'
 import { createFileBlobLoader } from './mpegts-file-loader.js'
 import {
@@ -37,9 +38,13 @@ const BROWSER_FRIENDLY_VIDEO_CODECS = new Set(['h264', 'hevc'])
 let showFullscreenChrome
 
 let currentFile = null
+let networkRequest = null
+let sequentialSource = null
+let seekRequest = null
+let timingRequest = null
 let currentLive = null
 let liveSource = null
-let liveAttempt = null
+let pendingConnection = null
 let liveWaiting = false
 let liveLastProgress = { rendered: 0, audio: 0 }
 let liveWasmStats = null
@@ -117,9 +122,9 @@ function clearLiveSource() {
   liveMetricsSource = null
   liveByteSamples = []
   liveWasmStats = null
-  if (liveAttempt) {
-    const pending = liveAttempt
-    liveAttempt = null
+  if (pendingConnection) {
+    const pending = pendingConnection
+    pendingConnection = null
     pending.abort(new DOMException('Cancelled', 'AbortError'))
   }
   if (source) {
@@ -344,7 +349,9 @@ function updateSeekDisplay() {
   const displayCurrent = seekDragging
     ? Number(dom.seekBar.value)
     : (current ?? 0)
-  dom.seekTime.textContent = `${formatPlaybackTime(Number.isFinite(displayCurrent) ? displayCurrent : 0)} / ${formatPlaybackTime(duration)}`
+  const total = duration > 0 || !networkRequest ? formatPlaybackTime(duration) : '--:--'
+  const elapsed = formatPlaybackTime(Number.isFinite(displayCurrent) ? displayCurrent : 0)
+  dom.seekTime.textContent = currentFile?.sequentialUrl ? `${elapsed} · 顺序播放` : `${elapsed} / ${total}`
 }
 
 function selectedVideoTrack() {
@@ -467,7 +474,7 @@ function updateTrackControlsState() {
     const source = codecLabel(audioTrack.codec)
     dom.audioHintTitle.textContent = `${source} 音频`
     dom.audioRoute.textContent = !wasm && videoTrack && transcodable
-      ? `${source} → AAC-LC 立体声 · 192 kbps，随视频同步播放。编码器不可用时${currentLive ? '静音播放' : '回退到 Web Audio'}。`
+      ? `${source} → AAC-LC 立体声 · 192 kbps，随视频同步播放。编码器不可用时${currentLive || currentFile?.sequentialUrl ? '静音播放' : '回退到 Web Audio'}。`
       : `${source} → PCM · Web Audio 直接播放。`
     if (wasm && transcodable) dom.audioRoute.textContent += 'mpegts.js 模式可转为 AAC-LC 立体声。'
   } else {
@@ -476,8 +483,8 @@ function updateTrackControlsState() {
   }
   showTracks(videoTrack, audioTrack)
   const avs2ThreadsAvailable = canUseAvs2Threads()
-  dom.benchDoVideo.disabled = !videoSupported || !currentFile
-  dom.benchDoAudio.disabled = !audioSupported || !currentFile
+  dom.benchDoVideo.disabled = !videoSupported || !currentFile || Boolean(networkRequest)
+  dom.benchDoAudio.disabled = !audioSupported || !currentFile || Boolean(networkRequest)
   dom.wasmCodecSelect.disabled = tracks.length === 0
   dom.threadsSelect.disabled = !avs2Selected || !avs2ThreadsAvailable
   dom.avs2ModeSelect.disabled = !avs2Selected
@@ -737,8 +744,18 @@ function releaseMsePicture() {
   }
 }
 
+function stopRecordingReads() {
+  timingRequest?.abort()
+  timingRequest = null
+  seekRequest?.abort()
+  seekRequest = null
+  sequentialSource?.close()
+  sequentialSource = null
+}
+
 function stopPlaybackInternal({ seeking = false, keepSource = false } = {}) {
   clearLiveReconnect()
+  stopRecordingReads()
   if (seeking && mpegtsPlayer) {
     holdMsePicture()
   } else {
@@ -769,7 +786,7 @@ function stopPlaybackInternal({ seeking = false, keepSource = false } = {}) {
 }
 
 function stopPlaybackAndResetStage(message = '已停止，点击播放重新播放') {
-  const hadPlayback = playbackEngine !== null || (currentLive && Boolean(liveSource || liveAttempt || liveReconnectTimer))
+  const hadPlayback = Boolean(playbackEngine || liveSource || pendingConnection || liveReconnectTimer)
   loadSequence++
   liveReconnectAttempt = 0
   stopPlaybackInternal()
@@ -827,6 +844,7 @@ function handleLivePlaybackError(error) {
 function describeMpegtsError(mpegts, type, detail, info, videoCodec, isLive = false) {
   if (type === mpegts.ErrorTypes?.NETWORK_ERROR) {
     if (isLive) return '直播流连接或读取失败'
+    if (networkRequest) return '点播文件读取失败，请检查网络连接及服务器的 Range 支持'
     if (detail === mpegts.ErrorDetails?.NETWORK_STATUS_CODE_INVALID) {
       return '本地文件读取失败'
     }
@@ -867,10 +885,10 @@ function describeMpegtsError(mpegts, type, detail, info, videoCodec, isLive = fa
   return infoText ? `mpegts.js 播放失败：${infoText}` : 'mpegts.js 播放失败'
 }
 
-async function connectLiveTsSource(url, { signal, sequence }) {
+async function connectLiveTsSource(url, { signal, sequence, initialStream }) {
   let source
   source = await openLiveTsSource(url, {
-    signal,
+    signal, initialStream,
     reconnect: { minDelay: 500, maxDelay: 5000, factor: 2, stallTimeout: 8000, probeTimeout: 12000 },
     onStatus(event) {
       if (liveSource === source && sequence === loadSequence) handleLiveSourceStatus(event)
@@ -926,20 +944,44 @@ function prepareLiveUi(url) {
   setLiveBadge('connecting')
 }
 
-async function startLiveFromDialog(url, signal) {
+async function startNetworkFromDialog(url, signal, mode) {
   if (benchmarkRunning) throw new Error('解码性能测试运行中，请稍后再试')
   const sequence = ++loadSequence
   resetFileState()
-  prepareLiveUi(url)
+  const request = new AbortController()
+  networkRequest = request
   const cancel = () => {
     if (sequence !== loadSequence) return
     loadSequence++
     resetFileState()
   }
   signal.addEventListener('abort', cancel, { once: true })
-  dom.benchStatus.textContent = '直播流不支持性能测试，请先打开本地 MPEG-TS 文件'
+  setPlaybackStatus('正在连接网络地址…')
+  const timeout = setTimeout(() => request.abort(new DOMException('Timed out', 'TimeoutError')), 12000)
   try {
-    const { info } = await connectLiveTsSource(url, { signal, sequence })
+    const input = mode === 'live' ? null : await openHttpInput(url, {
+      signal: request.signal, allowStream: true,
+    })
+    request.signal.throwIfAborted()
+    if (input && (!input.live || mode === 'file')) {
+      setLiveDialogStatus('正在解析点播文件…')
+      const source = input.stream
+        ? await openTsSource(input.stream, { live: false, signal: request.signal })
+        : null
+      const file = source ? { size: input.size, sequentialUrl: url } : input
+      file.name = redactUrl(url)
+      await prepareRecording(file, sequence, source)
+      request.signal.throwIfAborted()
+      clearTimeout(timeout)
+      if (sequence !== loadSequence) return
+      await startPlayback(source)
+      return
+    }
+    prepareLiveUi(url)
+    const { info } = await connectLiveTsSource(url, {
+      signal: request.signal, sequence, initialStream: input?.stream,
+    })
+    clearTimeout(timeout)
     if (sequence !== loadSequence) throw new DOMException('Source changed', 'AbortError')
     populateTracks(info.tracks)
     showLiveSource(currentLive.redactedUrl)
@@ -947,12 +989,11 @@ async function startLiveFromDialog(url, signal) {
     await startLivePlaybackEngine(sequence)
     return true
   } catch (error) {
-    if (sequence === loadSequence) {
-      stopPlaybackInternal()
-      resetFileState()
-    }
-    throw error
+    const reason = request.signal.reason ?? error
+    if (sequence === loadSequence) resetFileState()
+    throw reason
   } finally {
+    clearTimeout(timeout)
     signal.removeEventListener('abort', cancel)
   }
 }
@@ -966,7 +1007,7 @@ async function startLivePlayback({
   liveReconnectAttempt = fromReconnect ? reconnectAttempt : 0
   const sequence = ++loadSequence
   const controller = new AbortController()
-  liveAttempt = controller
+  pendingConnection = controller
   dom.btnPlay.disabled = true
   dom.btnStop.disabled = false
   dom.btnPause.disabled = true
@@ -1000,7 +1041,7 @@ async function startLivePlayback({
     }
     return false
   } finally {
-    if (liveAttempt === controller) liveAttempt = null
+    if (pendingConnection === controller) pendingConnection = null
   }
 }
 
@@ -1052,11 +1093,11 @@ function showWasmLoading(kind, ready) {
 }
 
 async function startMpegtsSession(options = {}) {
-  const liveSourceForSession = options.liveSource ?? null
-  const isLive = Boolean(liveSourceForSession)
-  const file = options.file ?? (isLive ? null : currentFile)
-  if (!file && !isLive) return
-  if (isLive) liveSourceForSession.setReconnect?.(false)
+  const stream = options.liveSource ?? options.source
+  const isLive = Boolean(stream?.live)
+  const file = options.file ?? (stream ? null : currentFile)
+  if (!file && !stream) return
+  if (isLive) stream.setReconnect(false)
   playbackSeekBaseSeconds = options.seekBaseSeconds ?? 0
   if (!window.mpegts) {
     handlePlaybackError('mpegts.js 未加载')
@@ -1082,25 +1123,25 @@ async function startMpegtsSession(options = {}) {
     pendingAacCheck = check
     showWasmLoading('aac-encoder', check)
     useRemuxAudio = await check
-    if (pendingAacCheck !== check || (isLive && liveSourceForSession !== liveSource)) return
+    if (pendingAacCheck !== check || stream?.signal.aborted) return
     pendingAacCheck = null
   }
-  const liveMutedAudio = isLive && wasmAudio && !useRemuxAudio
-  const useHybridAudio = wasmAudio && !useRemuxAudio && !isLive
+  const streamMutedAudio = Boolean(stream) && wasmAudio && !useRemuxAudio
+  const useHybridAudio = wasmAudio && !useRemuxAudio && !stream
   // Always hide audio from mpegts.js when WASM decodes it separately (hybrid
   // WebAudio path), and when the user explicitly selected no audio track.
   // The remux path feeds AAC audio to mpegts.js instead, so audio stays on.
-  const disableMpegtsAudio = !audioTrack || useHybridAudio || liveMutedAudio
+  const disableMpegtsAudio = !audioTrack || useHybridAudio || streamMutedAudio
   if (wasmAudio) {
     if (useRemuxAudio) {
       dom.audioRoute.textContent = `${codecLabel(audioTrack.codec)} → AAC-LC · 立体声 · 192 kbps`
-    } else if (isLive) {
+    } else if (stream) {
       dom.audioRoute.textContent = `${codecLabel(audioTrack.codec)} → 音频转码不可用，视频将静音播放`
     } else {
       dom.audioRoute.textContent = `${codecLabel(audioTrack.codec)} → PCM · Web Audio 混合播放`
     }
   }
-  const liveBufferAhead = () => {
+  const bufferedAhead = () => {
     const video = dom.mseVideo
     const buffered = video.buffered
     if (!buffered.length) return 0
@@ -1109,23 +1150,23 @@ async function startMpegtsSession(options = {}) {
     return Math.max(0, end - current)
   }
   let LoaderClass
-  if (isLive) {
-    const liveOptions = {
-      source: liveSourceForSession,
-      getBufferedAhead: liveBufferAhead,
-      maxBufferedSeconds: Math.max(2.5, liveConfig().targetLatency + 2),
+  if (stream) {
+    const streamOptions = {
+      source: stream,
+      getBufferedAhead: bufferedAhead,
+      maxBufferedSeconds: isLive ? Math.max(2.5, liveConfig().targetLatency + 2) : 30,
     }
     if (!useRemuxAudio && videoTrack && tracks.some(track =>
       (track.kind === 'video' && track !== videoTrack)
       || (track.kind === 'audio' && (disableMpegtsAudio || track !== audioTrack)))) {
-      liveOptions.videoTrack = videoTrack
-      if (!disableMpegtsAudio) liveOptions.audioTrack = audioTrack
+      streamOptions.videoTrack = videoTrack
+      if (!disableMpegtsAudio) streamOptions.audioTrack = audioTrack
     }
     LoaderClass = useRemuxAudio
       ? createLiveRemuxAudioLoader(mpegts, {
-          ...liveOptions, videoTrack, audioTrack, onLoading: showWasmLoading,
+          ...streamOptions, videoTrack, audioTrack, onLoading: showWasmLoading,
         })
-      : createLiveTsLoader(mpegts, liveOptions)
+      : createLiveTsLoader(mpegts, streamOptions)
   } else {
     LoaderClass = useRemuxAudio
       ? createRemuxAudioLoader(mpegts, file, videoTrack, audioTrack, showWasmLoading)
@@ -1134,7 +1175,7 @@ async function startMpegtsSession(options = {}) {
   if (isLive) {
     if (useRemuxAudio) {
       mpegtsBaseStatus = `直播播放中 · mpegts.js + WASM ${codecLabel(audioTrack.codec)}→AAC`
-    } else if (liveMutedAudio) {
+    } else if (streamMutedAudio) {
       mpegtsBaseStatus = '直播播放中 · mpegts.js（音频不可用）'
     } else if (!audioTrack) {
       mpegtsBaseStatus = '直播播放中 · mpegts.js（音频已静音）'
@@ -1176,11 +1217,11 @@ async function startMpegtsSession(options = {}) {
     enableStashBuffer: false,
     lazyLoad: false,
   } : {}
-  const dataSource = isLive
+  const dataSource = stream
     ? {
         type: 'mse',
-        isLive: true,
-        url: 'live-stream',
+        isLive,
+        url: isLive ? 'live-stream' : 'sequential-file',
         ...(disableMpegtsAudio ? { hasAudio: false } : {}),
       }
     : {
@@ -1199,7 +1240,7 @@ async function startMpegtsSession(options = {}) {
         enableWorker: false,
         customLoader: LoaderClass,
         enableStashBuffer: true,
-        lazyLoad: true,
+        lazyLoad: !stream,
         lazyLoadMaxDuration: 30,
         lazyLoadRecoverDuration: 10,
         autoCleanupSourceBuffer: true,
@@ -1232,7 +1273,7 @@ async function startMpegtsSession(options = {}) {
       if (hybridInfo) {
         audioText += ` ${hybridInfo.sampleRate} Hz ${hybridInfo.channels} ch`
       }
-    } else if (hybridFailed || liveMutedAudio) {
+    } else if (hybridFailed || streamMutedAudio) {
       audioText = '音频已静音（WASM 解码失败）'
     } else if (displayInfo.audioCodec) {
       audioText = `音频 ${displayInfo.audioCodec}`
@@ -1262,9 +1303,6 @@ async function startMpegtsSession(options = {}) {
 
   let hybrid = null
   if (useHybridAudio) {
-    const timingPromise = videoTrack
-      ? readFirstPesTiming(file, videoTrack.pid)
-      : Promise.resolve(null)
     const handleHybridFailure = (error) => {
       if (hybridAudioPlayer !== hybrid) return
       hybridAudioPlayer = null
@@ -1292,7 +1330,6 @@ async function startMpegtsSession(options = {}) {
     void hybrid.start({
       file,
       audioTrack,
-      videoTimingPromise: timingPromise,
       videoPid: videoTrack?.pid ?? null,
       audioOffsetMs: Number(dom.audioOffsetInput.value) || 0,
     }).catch(handleHybridFailure)
@@ -1525,6 +1562,7 @@ function handleWasmEnded() {
     setLiveBadge('stopped')
     return
   }
+  stopRecordingReads()
   const wasAudioOnly = Boolean(activeWasmInfo && !activeWasmInfo.videoCodec)
   wasmPlayer = null
   playbackEngine = null
@@ -1560,6 +1598,7 @@ function handleWasmError(error) {
     handleLivePlaybackError(error)
     return
   }
+  stopRecordingReads()
   resetPlaybackUi()
   updatePlayerInfo()
   const message = error.code === 'AVS2_DPB_ALLOC_FAILED'
@@ -1572,8 +1611,8 @@ function handleWasmError(error) {
 async function startWasmPlayback(options = {}) {
   const source = options.source ?? null
   const activeSource = source ?? (currentLive && liveSource ? liveSource : null)
-  const isLive = Boolean(activeSource)
-  const file = options.file ?? (isLive ? null : currentFile)
+  const isLive = Boolean(activeSource?.live)
+  const file = options.file ?? (activeSource ? null : currentFile)
   const videoTrack = selectedVideoTrack()
   playbackSeekBaseSeconds = options.seekBaseSeconds ?? 0
   const codec = resolveWasmVideoCodec()
@@ -1716,18 +1755,22 @@ async function seekTo(seconds) {
   }
   const engine = playbackEngine
   const requestFile = currentFile
+  const sequence = loadSequence
   const wasPaused = engine === 'wasm' ? wasmPaused : dom.mseVideo.paused
   const targetSeconds = Math.min(fileDuration, Math.max(0, seconds))
   const videoTrack = selectedVideoTrack()
   seekInProgress = true
   const session = wasmPlayer ?? mpegtsPlayer
+  const request = new AbortController()
+  seekRequest = request
   setPlaybackStatus('跳转中…')
   updateSeekDisplay()
   try {
     const { playbackFile, targetPts, keyframeTime } = await resolveSeek(
-      requestFile, videoTrack, targetSeconds, fileDuration, fileFirstVideoPts,
+      requestFile, videoTrack, targetSeconds, fileDuration, fileFirstVideoPts, { signal: request.signal },
     )
-    if (currentFile !== requestFile || session !== (wasmPlayer ?? mpegtsPlayer)) return
+    if (request.signal.aborted || currentFile !== requestFile || session !== (wasmPlayer ?? mpegtsPlayer)) return
+    seekRequest = null
     stopPlaybackInternal({ seeking: true })
     if (engine === 'wasm') {
       playbackSeekBaseSeconds = targetSeconds
@@ -1736,7 +1779,7 @@ async function seekTo(seconds) {
         seekTargetPts: targetPts,
         seekBaseSeconds: targetSeconds,
       })
-      if (wasPaused && playbackEngine === 'wasm' && wasmPlayer) {
+      if (sequence === loadSequence && wasPaused && playbackEngine === 'wasm' && wasmPlayer) {
         wasmPlayer.setPaused(true)
         wasmPaused = true
         setTransport(true, true)
@@ -1748,7 +1791,7 @@ async function seekTo(seconds) {
         file: playbackFile,
         seekBaseSeconds: keyframeTime,
       })
-      if (wasPaused && playbackEngine === 'mpegts' && mpegtsPlayer) {
+      if (sequence === loadSequence && wasPaused && playbackEngine === 'mpegts' && mpegtsPlayer) {
         mpegtsPlayer.pause()
         mpegtsPaused = true
         setTransport(true, true)
@@ -1756,8 +1799,11 @@ async function seekTo(seconds) {
       }
     }
   } catch (error) {
-    handlePlaybackError(error instanceof Error ? error.message : String(error))
+    if (!request.signal.aborted && currentFile === requestFile && sequence === loadSequence) {
+      handlePlaybackError(error instanceof Error ? error.message : String(error))
+    }
   } finally {
+    if (seekRequest === request) seekRequest = null
     seekInProgress = false
     updatePlaybackButtons()
     updateSeekDisplay()
@@ -1765,7 +1811,7 @@ async function seekTo(seconds) {
   }
 }
 
-async function startPlayback() {
+async function startPlayback(source = null) {
   if ((!currentFile && !currentLive) || tracks.length === 0 || benchmarkRunning) {
     return
   }
@@ -1784,21 +1830,47 @@ async function startPlayback() {
   }
   stopPlaybackInternal()
   playbackSeekBaseSeconds = 0
-  const engine = dom.engineSelect.value
-  if (engine === 'mpegts') {
-    try {
-      await startMpegtsSession()
-    } catch (error) {
-      handlePlaybackError(error instanceof Error ? error.message : String(error))
+  const file = currentFile
+  try {
+    if (file.sequentialUrl && !source) {
+      const controller = new AbortController()
+      networkRequest?.abort()
+      networkRequest = controller
+      pendingConnection = controller
+      dom.btnPlay.disabled = true
+      dom.btnStop.disabled = false
+      setPlaybackStatus('正在重新连接点播文件…')
+      const timer = setTimeout(() => controller.abort(new DOMException('连接超时', 'TimeoutError')), 12000)
+      try {
+        source = await openTsSource(file.sequentialUrl, {
+          live: false, sequential: true, signal: controller.signal,
+        })
+      } finally {
+        clearTimeout(timer)
+        if (pendingConnection === controller) pendingConnection = null
+      }
+      if (controller !== networkRequest || controller.signal.aborted) {
+        source.close()
+        return
+      }
     }
-  } else {
-    await startWasmPlayback()
+    sequentialSource = source
+    if (networkRequest && !source && !fileDuration) {
+      // The recording can play while the server is still reading its tail.
+      timingRequest = new AbortController()
+      void readRecordingTiming(file, timingRequest.signal)
+    }
+    if (dom.engineSelect.value === 'mpegts') await startMpegtsSession({ source })
+    else await startWasmPlayback({ source })
+  } catch (error) {
+    if (file !== currentFile || error?.name === 'AbortError') return
+    handlePlaybackError(error instanceof Error ? error.message : String(error))
   }
   updatePlaybackButtons()
 }
 
 function updatePlaybackButtons() {
-  const active = playbackEngine !== null || liveAttempt !== null || liveReconnectTimer !== null
+  const active = playbackEngine !== null || pendingConnection !== null || liveReconnectTimer !== null
   dom.btnPlay.disabled = active || !canPlayCurrentFile()
   dom.btnStop.disabled = !active
   if (!active) {
@@ -1834,6 +1906,8 @@ async function togglePausePlayback() {
 }
 
 function resetFileState() {
+  networkRequest?.abort()
+  networkRequest = null
   stopPlaybackInternal()
   currentFile = null
   currentLive = null
@@ -1876,7 +1950,7 @@ function resetFileState() {
     dom.seekBar.disabled = true
   }
   if (dom.seekTime) dom.seekTime.textContent = '0:00 / 0:00'
-  showStagePlaceholder('选择 TS 文件或直播流后点击播放')
+  showStagePlaceholder('选择 TS 文件或打开网络地址')
   setPlaybackStatus('待机')
   updateTrackControlsState()
 }
@@ -1886,17 +1960,40 @@ async function handleFileSelected(file) {
   const sequence = ++loadSequence
   resetFileState()
   closeLiveDialog()
+  await prepareRecording(file, sequence)
+}
+
+async function readRecordingTiming(file, signal) {
+  const video = selectedVideoTrack() ?? tracks.find(track => track.kind === 'video')
+  const [durationInfo, firstTiming] = await Promise.all([
+    readTsDuration(file, video?.pid, {
+      signal,
+      // Reuse the initial HTTP range for the head scan.
+      probeSize: networkRequest ? 512 * 1024 : undefined,
+    }).catch(() => null),
+    video ? readFirstPesTiming(file, video.pid, { signal }).catch(() => null) : null,
+  ])
+  if (signal?.aborted || currentFile !== file) return
+  fileDuration = durationInfo?.duration ?? null
+  fileFirstVideoPts = firstTiming?.pts ?? firstTiming?.dts ?? null
+  showFile(file, fileDuration)
+  dom.benchOpen.hidden = !networkRequest
+  updateSeekDisplay()
+}
+
+async function prepareRecording(file, sequence, source = null) {
   currentFile = file
   dom.fileMeta.hidden = false
   dom.dropZone.hidden = true
   showStagePlaceholder('正在解析媒体文件…')
   dom.dropTitle.textContent = file.name
-  dom.dropHint.textContent = `${formatBytes(file.size)} · 正在解析节目信息…`
+  const size = file.size ? formatBytes(file.size) : '大小未知'
+  dom.dropHint.textContent = `${size} · 正在解析节目信息…`
   setPlaybackStatus('解析 TS 节目信息…')
   dom.benchStatus.textContent = '正在标识轨道…'
 
   try {
-    const result = await probeTsFile(file, {
+    const result = source ? await source.probe() : await probeTsFile(file, {
       onProgress: (bytesRead) => {
         if (sequence === loadSequence) {
           dom.dropHint.textContent = `${formatBytes(file.size)} · 已扫描 ${formatBytes(bytesRead)}`
@@ -1910,27 +2007,20 @@ async function handleFileSelected(file) {
       throw new Error('未在文件中找到 PAT/PMT 轨道信息（仅支持标准 188 字节 MPEG-TS）')
     }
     dom.dropTitle.textContent = file.name
-    dom.dropHint.textContent = formatBytes(file.size)
+    dom.dropHint.textContent = networkRequest ? `${size} · 网络点播` : size
+    if (source) dom.dropHint.textContent = `${size} · 顺序播放，不支持拖动`
     populateTracks(result.tracks)
-    const durationVideo = selectedVideoTrack()
-      || result.tracks.find((track) => track.kind === 'video')
-      || null
-    const [durationInfo, firstTiming] = await Promise.all([
-      readTsDuration(file, durationVideo?.pid ?? null).catch(() => ({ duration: null })),
-      durationVideo
-        ? readFirstPesTiming(file, durationVideo.pid).catch(() => null)
-        : Promise.resolve(null),
-    ])
-    if (sequence !== loadSequence) {
-      return
+    if (networkRequest) {
+      showFile(file, null)
+      dom.benchOpen.hidden = false
+    } else {
+      await readRecordingTiming(file)
     }
-    fileDuration = durationInfo?.duration ?? null
-    showFile(file, fileDuration)
+    if (sequence !== loadSequence) return
     showStagePlaceholder('点击播放或按空格键开始')
-    fileFirstVideoPts = firstTiming?.pts ?? firstTiming?.dts ?? null
     dom.btnPlay.disabled = false
-    dom.btnBenchmark.disabled = false
-    dom.benchStatus.textContent = '选择测试项目和帧数后，点击「开始测试」。'
+    dom.btnBenchmark.disabled = Boolean(networkRequest)
+    dom.benchStatus.textContent = networkRequest ? '性能测试请先打开本地 MPEG-TS 文件' : '选择测试项目和帧数后，点击「开始测试」。'
     updatePlaybackButtons()
     updateSeekDisplay()
     setPlaybackStatus(`已识别 ${tracks.length} 条轨道${Number.isFinite(fileDuration) ? ` · 时长 ${formatPlaybackTime(fileDuration)}` : ''}`)
@@ -1938,6 +2028,7 @@ async function handleFileSelected(file) {
     if (sequence !== loadSequence) {
       return
     }
+    if (networkRequest) throw error
     const message = error instanceof Error ? error.message : String(error)
     currentFile = null
     tracks = []
@@ -1953,7 +2044,7 @@ async function handleFileSelected(file) {
 }
 
 async function runBenchmark() {
-  if (!currentFile || tracks.length === 0 || benchmarkRunning) {
+  if (!currentFile || networkRequest || tracks.length === 0 || benchmarkRunning) {
     return
   }
   const videoTrack = selectedVideoTrack()
@@ -2269,6 +2360,7 @@ function bindPlayerControls() {
       hybridAudioPlayer = null
       hybrid.stop()
     }
+    stopRecordingReads()
     playbackEngine = null
     setTransport(false)
     mpegtsPaused = true
@@ -2290,7 +2382,7 @@ function bindPlayerControls() {
     if (code === MediaError.MEDIA_ERR_DECODE) message = '浏览器解码视频失败'
     else if (code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) message = '当前浏览器不支持该媒体格式（或编码）'
     else if (code === MediaError.MEDIA_ERR_NETWORK) {
-      message = currentLive ? '直播流读取失败' : '读取本地文件失败'
+      message = currentLive ? '直播流读取失败' : '文件读取失败'
     }
     if (currentLive) handleLivePlaybackError(new Error(message))
     else handlePlaybackError(message)
@@ -2313,7 +2405,7 @@ function init() {
   cacheDom()
   defaultAudioHelp = dom.audioRoute.textContent
   initAppearance()
-  bindLiveDialog({ onStart: startLiveFromDialog })
+  bindLiveDialog({ onStart: startNetworkFromDialog })
   bindControls({
     seek: seekTo,
     changeVolume(volume) {
@@ -2321,7 +2413,7 @@ function init() {
       wasmPlayer?.setVolume(volume)
     },
     beforeTabChange() {
-      if (playbackEngine || liveAttempt || liveReconnectTimer !== null) stopPlaybackAndResetStage()
+      if (playbackEngine || pendingConnection || liveReconnectTimer !== null) stopPlaybackAndResetStage()
     },
   })
   dom.playerTab.addEventListener('click', () => {
