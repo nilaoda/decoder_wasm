@@ -133,6 +133,19 @@ function buildLiveLoader(mpegts, options, createPipeline) {
         if (closed) return
         const result = await iterator.next()
         if (closed) return
+        if (result.done && source.live === false) {
+          await pipeline.flush?.()
+          if (closed) return
+          pipeline.close()
+          pipeline = null
+          await waitCapacity()
+          if (closed) return
+          const loader = owner
+          loader._status = LoaderStatus.kComplete
+          loader.onContentLengthKnown?.(produced)
+          if (loader.active) loader.onComplete?.(loader.from, produced - 1)
+          return
+        }
         if (result.done) {
           const error = new Error('Live stream ended')
           error.code = 'STREAM_ENDED'
@@ -212,6 +225,7 @@ export function createLiveRemuxAudioLoader(mpegts, options = {}) {
     })
     return {
       push: chunk => mux.push(chunk),
+      flush: () => mux.flush(),
       close: () => mux.destroy(),
     }
   })

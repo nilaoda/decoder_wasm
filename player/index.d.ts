@@ -62,6 +62,8 @@ export interface Seekable {
 export type TsInput = string | URL | Blob | RangeReader | ReadableStream<Uint8Array>
 export interface SourceOptions {
   live?: boolean
+  /** Use a single GET for a recording without byte-range support. */
+  sequential?: boolean
   headers?: HeadersInit
   signal?: AbortSignal
   maxProbeBytes?: number
@@ -105,6 +107,8 @@ export interface ReconnectOptions {
   probeTimeout?: number
 }
 export interface LiveSourceOptions {
+  /** Reuse a previously opened response body for the first connection. */
+  initialStream?: ReadableStream<Uint8Array>
   headers?: HeadersInit
   signal?: AbortSignal
   maxProbeBytes?: number
@@ -136,7 +140,7 @@ export function openLiveTsSource(input: string | URL, options?: LiveSourceOption
 export function redactUrl(value: string | URL): string
 export function readFirstPesTiming(file: Seekable, pid: number, options?: { maxBytes?: number; signal?: AbortSignal }):
   Promise<{ pts: number; dts: number | null } | null>
-export function readTsDuration(file: Seekable, videoPid?: number | null, options?: { signal?: AbortSignal }):
+export function readTsDuration(file: Seekable, videoPid?: number | null, options?: { signal?: AbortSignal; probeSize?: number }):
   Promise<{ duration: number | null; source: 'pcr' | 'pts' | null }>
 export function findSeekKeyframe(file: Seekable, video: Track, byte: number, options?: { signal?: AbortSignal }):
   Promise<{ offset: number; pts: number | null; keyOffset: number; keyPts: number | null } | null>

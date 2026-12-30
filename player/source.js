@@ -53,14 +53,35 @@ export class RangeFile {
   }
 }
 
-async function httpFile(url, headers, signal) {
-  async function request(start, end, cancel) {
+// In auto mode a server may ignore Range and start sending a continuous
+// stream. Hand that response to the caller without reading it to EOF.
+export async function openHttpInput(url, { headers, signal, allowStream = false } = {}) {
+  async function request(start, end, cancel, initial = false) {
     const fields = new Headers(headers)
     fields.set('Range', `bytes=${start}-${end - 1}`)
-    const response = await fetch(url, { headers: fields, signal: cancel, cache: 'no-store' })
+    let response = await fetch(url, { headers: fields, signal: cancel, cache: 'no-store' })
+    if (allowStream && initial) {
+      // A partial body without a CORS-visible range cannot be used as a file.
+      // Start a plain GET so the recording is still playable to the end.
+      const hiddenRange = response.status === 206 && !response.headers.has('Content-Range')
+      if (hiddenRange || response.status === 416) {
+        await response.body?.cancel()
+        response = await fetch(url, { headers, signal: cancel, cache: 'no-store' })
+      }
+      if (response.status === 200 && response.body) {
+        const size = Number(response.headers.get('Content-Length')) || null
+        return { stream: response.body, size, live: !hiddenRange && !size }
+      }
+    }
     const match = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get('Content-Range') || '')
     if (response.status !== 206 || !match || +match[1] !== start || +match[2] !== Math.min(end, +match[3]) - 1) {
       await response.body?.cancel()
+      if (allowStream && !response.ok) {
+        throw new TsSourceError(`HTTP ${response.status}`, 'HTTP_ERROR', { status: response.status })
+      }
+      if (allowStream) {
+        throw new TsSourceError('Invalid HTTP byte range', 'RANGE_ERROR')
+      }
       throw new Error(`Expected HTTP 206 with a matching Content-Range, received ${response.status}`)
     }
     const bytes = new Uint8Array(await response.arrayBuffer())
@@ -68,13 +89,31 @@ async function httpFile(url, headers, signal) {
     return { bytes, size: +match[3] }
   }
 
-  const first = await request(0, BLOCK_SIZE, signal)
+  const first = await request(0, BLOCK_SIZE, signal, true)
+  if (first.stream) return first
+  // Duration probing, first-PTS lookup and playback all overlap at the
+  // beginning of the recording. Retain at most the 2 MiB duration probe.
+  const prefixLimit = 2 * 1024 * 1024
+  let prefix = first.bytes
   return new RangeFile(first.size, async (start, end, cancel) => {
-    signal.throwIfAborted()
-    if (end <= first.bytes.length) return first.bytes.slice(start, end)
-    const result = await request(start, end, cancel ? AbortSignal.any([signal, cancel]) : signal)
+    signal?.throwIfAborted()
+    if (end <= prefix.length) return prefix.slice(start, end)
+    const from = Math.max(start, prefix.length)
+    const active = cancel && signal ? AbortSignal.any([signal, cancel]) : cancel ?? signal
+    const result = await request(from, end, active)
     if (result.size !== first.size) throw new Error('Recording size changed')
-    return result.bytes
+    if (from <= prefix.length && end <= prefixLimit && end > prefix.length) {
+      const extended = new Uint8Array(end)
+      extended.set(prefix)
+      extended.set(result.bytes, from)
+      prefix = extended
+      return prefix.slice(start, end)
+    }
+    if (start === from) return result.bytes
+    const bytes = new Uint8Array(end - start)
+    bytes.set(prefix.subarray(start, from))
+    bytes.set(result.bytes, from - start)
+    return bytes
   })
 }
 
@@ -88,7 +127,7 @@ export async function* readChunks(file, { signal, blockSize = BLOCK_SIZE } = {})
   }
 }
 
-export async function openTsSource(input, { live, headers, signal, maxProbeBytes = 16 * 1024 * 1024 } = {}) {
+export async function openTsSource(input, { live, sequential = false, headers, signal, maxProbeBytes = 16 * 1024 * 1024 } = {}) {
   if (!Number.isSafeInteger(maxProbeBytes) || maxProbeBytes < 188) throw new RangeError('Invalid probe limit')
   const controller = new AbortController()
   const cancel = controller.signal
@@ -114,7 +153,7 @@ export async function openTsSource(input, { live, headers, signal, maxProbeBytes
   signal?.addEventListener('abort', abort, { once: true })
   try {
     if (typeof input === 'string' || input instanceof URL) {
-      if (live) {
+      if (live || sequential) {
         let response
         try {
           response = await fetch(input, { headers, signal: cancel, cache: 'no-store' })
@@ -128,7 +167,7 @@ export async function openTsSource(input, { live, headers, signal, maxProbeBytes
         }
         input = response.body
       } else {
-        file = await httpFile(input, headers, cancel)
+        file = await openHttpInput(input, { headers, signal: cancel })
       }
     }
     if (input?.getReader) reader = input.getReader()
@@ -193,7 +232,7 @@ export async function openTsSource(input, { live, headers, signal, maxProbeBytes
   }
 
   return {
-    live: live ?? !file,
+    live: live ?? (!file && !sequential),
     file,
     signal: cancel,
     close,

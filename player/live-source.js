@@ -120,6 +120,7 @@ export async function openLiveTsSource(input, options = {}) {
   } = options
   signal?.throwIfAborted()
   const url = normalizeUrl(input)
+  let initialStream = options.initialStream
   let reconnectEnabled = reconnect !== false
   const limits = {
     ...DEFAULT_RECONNECT,
@@ -191,6 +192,8 @@ export async function openLiveTsSource(input, options = {}) {
     closed = true
     const value = reason ?? new DOMException('Stream closed', 'AbortError')
     signal?.removeEventListener('abort', onParentAbort)
+    initialStream?.cancel(value).catch(() => {})
+    initialStream = null
     closeConnection(current, value)
     current = null
     controller.abort(value)
@@ -218,7 +221,9 @@ export async function openLiveTsSource(input, options = {}) {
     }, limits.probeTimeout) : null
     let inner = null
     try {
-      inner = await openTsSource(url, {
+      const input = initialStream ?? url
+      initialStream = null
+      inner = await openTsSource(input, {
         live: true, headers, maxProbeBytes, signal: conn.signal,
       })
       controller.signal.throwIfAborted()

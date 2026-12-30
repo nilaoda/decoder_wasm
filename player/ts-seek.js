@@ -49,8 +49,8 @@ function scanPcrs(bytes, alignment, wantedPid = null) {
   return { first, last, pid: pidSeen }
 }
 
-export async function readTsDuration(file, videoPid = null, { signal } = {}) {
-  const probeSize = 2 * 1024 * 1024
+export async function readTsDuration(file, videoPid = null, { signal, probeSize = 2 * 1024 * 1024 } = {}) {
+  if (!Number.isSafeInteger(probeSize) || probeSize < TS_SIZE) throw new RangeError('Invalid duration probe size')
   const firstBuf = new Uint8Array(
     await file.slice(0, Math.min(file.size, probeSize)).arrayBuffer(signal),
   )
