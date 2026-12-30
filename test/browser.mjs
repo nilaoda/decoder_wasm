@@ -155,6 +155,7 @@ test('HLG adapts highlights to the display and redraws a paused frame', async t 
 test('Default video backend falls back when WebGPU has no adapter', async t => {
   const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
   await page.goto(url)
+  assert.equal(await page.inputValue('#renderBackendSelect'), 'webgpu')
   const results = await page.evaluate(async () => {
     const { createPlayer } = await import('../player/index.js')
     let requests = 0

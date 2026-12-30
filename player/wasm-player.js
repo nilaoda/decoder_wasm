@@ -57,6 +57,7 @@ export function normalizeDeinterlaceMode(mode) {
 export class WasmPlayer {
   constructor({
     renderer,
+    getRenderer,
     onState,
     onStats,
     onEnded,
@@ -69,6 +70,7 @@ export class WasmPlayer {
     deinterlace = 'auto',
   }) {
     this.renderer = renderer
+    this.getRenderer = getRenderer
     this.onState = onState
     this.onStats = onStats
     this.onEnded = onEnded
@@ -225,6 +227,12 @@ export class WasmPlayer {
       await waitForResult(resumePromise, session.controller.signal)
       if (session.stopped) return
       if (hasVideo) {
+        // Resume Web Audio in the click handler before waiting for GPU setup.
+        if (this.getRenderer) {
+          const renderer = await this.getRenderer(session.controller.signal)
+          if (session.stopped) return
+          this.renderer = renderer
+        }
         const avs2 = videoCodec === 'avs2'
         const available = typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated
         const single = avs2 && (avs2SingleThread || threads === 1 || !available)

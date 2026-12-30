@@ -4,7 +4,7 @@ import {
   TRACK_KIND_LABELS,
 } from '../player/ts-utils.js'
 import { autoAvs2Threads, WasmPlayer } from '../player/wasm-player.js'
-import { YuvRenderer } from '../player/yuv-renderer.js'
+import { createVideoRenderer } from '../player/yuv-renderer.js'
 import { audioCodecs, createRemuxAudioLoader, isAacTranscodeSupported } from '../player/index.js'
 import { HybridAudioPlayer } from './hybrid-audio-player.js'
 import { createFileBlobLoader } from './mpegts-file-loader.js'
@@ -178,6 +178,7 @@ function updateTrackControlsState() {
   const audioSupported = Boolean(audioTrack && WASM_AUDIO_CODECS.has(audioTrack.codec))
   const avs2Selected = resolveWasmVideoCodec() === 'avs2'
   const wasm = dom.engineSelect.value === 'wasm'
+  dom.renderLabel.textContent = wasm ? '绘制提交' : '合成提交'
   dom.renderMetric.hidden = !wasm && (!videoTrack || !dom.mseVideo.requestVideoFrameCallback)
   const hasFile = tracks.length > 0
   const benchmarking = !dom.benchmarkPage.hidden
@@ -185,6 +186,9 @@ function updateTrackControlsState() {
   const showThreads = !hasFile || (avs2Selected && (wasm || benchmarking))
   dom.threadsSelect.closest('label').hidden = !showThreads
   dom.avs2ModeSelect.closest('label').hidden = !showThreads || !avs2Selected
+  const hideRenderer = benchmarking || !wasm || (hasFile && !videoSupported)
+  dom.renderBackendSelect.closest('label').hidden = hideRenderer
+  dom.canvasResolution.closest('label').hidden = hideRenderer
   dom.deinterlaceSelect.closest('label').hidden = benchmarking || !wasm || (hasFile && (!videoSupported || avs2Selected))
   dom.wasmCodecSelect.closest('label').hidden = !wasm && dom.benchmarkPage.hidden
   dom.audioOffsetInput.closest('label').hidden = benchmarking || (hasFile && (!audioSupported || (!wasm && !hybridAudioPlayer)))
@@ -363,6 +367,9 @@ function canPlayCurrentFile() {
 }
 
 function resetPlaybackUi() {
+  dom.canvasSize.value = ''
+  dom.hlgBrightness.closest('label').hidden = true
+  dom.hlgGain.closest('label').hidden = true
   dom.btnPause.disabled = true
   setTransport(false)
   dom.btnStop.disabled = true
@@ -814,9 +821,43 @@ function handleWasmState(state) {
   }
 }
 
+function updateCanvasResolution() {
+  if (!renderer) return
+  const select = dom.canvasResolution
+  let limit = Infinity
+  if (select.value === 'auto') {
+    // Account for letterboxing. A 2× desktop window often lands just
+    // above 1080p, where jumping straight to a 4K float canvas is costly.
+    const width = Math.min(dom.stage.clientWidth, dom.stage.clientHeight * 16 / 9)
+    const pixels = width * window.devicePixelRatio
+    if (!pixels) return
+    if (pixels <= 1280) limit = 1280
+    else if (pixels <= 2560) limit = 1920
+  } else if (select.value !== 'source') {
+    limit = Number(select.value)
+  }
+  renderer.setCanvasLimit(limit)
+  if (dom.canvasSize.value) updateCanvasLabel()
+}
+
+function updateCanvasLabel() {
+  const canvas = dom.wasmCanvas
+  const size = `${canvas.width}×${canvas.height}`
+  if (dom.canvasSize.value !== size) dom.canvasSize.value = size
+}
+
 function handleWasmStats(stats) {
   if (playbackEngine !== 'wasm' || !wasmPlayer) {
     return
+  }
+  if (stats.width) updateCanvasLabel()
+  const hlgControl = dom.hlgBrightness
+  const showHlg = stats.renderBackend === 'webgpu' && stats.hdrMode === 'HLG'
+  hlgControl.closest('label').hidden = !showHlg
+  dom.hlgGain.closest('label').hidden = !showHlg || !renderer.useHlgHdr
+  if (showHlg) {
+    const label = renderer.hdrDisplay?.matches ? '自动（HDR）' : '自动（SDR）'
+    if (hlgControl.options[0].text !== label) hlgControl.options[0].text = label
   }
   const audioLabel = activeWasmInfo?.audioCodec
     ? codecLabel(activeWasmInfo.audioCodec)
@@ -849,10 +890,12 @@ function handleWasmStats(stats) {
     const deinterlaced = Boolean(stats.deinterlaced)
     const deinterlaceTag = deinterlaced ? ' · 去隔行' : ''
     dom.playerOverlay.hidden = false
+    const backend = stats.renderBackend === 'webgpu' ? 'WebGPU'
+      : dom.renderBackendSelect.value === 'webgpu' ? 'WebGL2 回退' : 'WebGL2'
     const hdrTag = stats.hdrMode
-      ? ` · HDR ${stats.hdrMode}`
-      : (stats.hdrRequested ? ` · ${stats.colorSpace.transfer === 16 ? 'PQ' : 'HLG'} 片源 · WebGL HDR 不可用` : '')
-    dom.playerOverlay.textContent = `${stats.width}×${stats.height} ${stats.bitDepth}-bit${hdrTag}${deinterlaceTag}`
+      ? ` · ${stats.hdrMode} · HDR 画布`
+      : (stats.hdrRequested ? ` · ${stats.colorSpace.transfer === 16 ? 'PQ' : 'HLG'} 片源 · SDR 画布` : '')
+    dom.playerOverlay.textContent = `${stats.width}×${stats.height} ${stats.bitDepth}-bit · ${backend}${hdrTag}${deinterlaceTag}`
     const audioFrames = stats.audioFrames > 0 ? ` · 音频 ${stats.audioFrames} 帧` : ''
     dom.playerInfo.textContent = `${currentFile?.name ?? ''} · WASM ${codecText} · ${audioText} · 解码 ${stats.decodedFrames} 帧 / 渲染 ${stats.renderedFrames} ${deinterlaced ? '场' : '帧'}${audioFrames}`
   } else {
@@ -878,6 +921,15 @@ function handleWasmEnded() {
     dom.playerOverlay.textContent = '播放完成'
   }
   setPlaybackStatus('播放完成')
+}
+
+function replaceRenderCanvas() {
+  renderer?.dispose()
+  renderer = null
+  // A canvas cannot change context type after the first successful getContext.
+  const canvas = dom.wasmCanvas.cloneNode(false)
+  dom.wasmCanvas.replaceWith(canvas)
+  dom.wasmCanvas = canvas
 }
 
 function handleWasmError(error) {
@@ -926,15 +978,6 @@ async function startWasmPlayback(options = {}) {
     return
   }
 
-  if (codec && !renderer) {
-    try {
-      renderer = new YuvRenderer(dom.wasmCanvas)
-    } catch (error) {
-      handlePlaybackError(error instanceof Error ? error.message : String(error))
-      return
-    }
-  }
-
   const threads = selectedThreads()
   const avs2Mode = codec === 'avs2' ? resolveAvs2PlaybackMode() : null
   showPerformance()
@@ -971,7 +1014,24 @@ async function startWasmPlayback(options = {}) {
         dom.audioRoute.textContent = '音频解码器加载失败，已切换为静音播放。'
       }
     },
-    renderer,
+    async getRenderer(signal) {
+      if (renderer?.error) replaceRenderCanvas()
+      if (renderer) return renderer
+      const next = await createVideoRenderer(dom.wasmCanvas, {
+        backend: dom.renderBackendSelect.value, signal,
+      })
+      if (signal.aborted) {
+        next.dispose()
+        signal.throwIfAborted()
+      }
+      if (next.backend === 'webgpu') {
+        next.hlgBrightness = dom.hlgBrightness.value
+        next.hlgGain = dom.hlgGain.valueAsNumber
+      }
+      renderer = next
+      updateCanvasResolution()
+      return renderer
+    },
     deinterlace: dom.deinterlaceSelect.value,
     onState: handleWasmState,
     onStats: handleWasmStats,
@@ -1370,6 +1430,27 @@ function bindPlayerControls() {
   dom.avs2ModeSelect.addEventListener('change', () => {
     if (playbackEngine) stopPlaybackAndResetStage('已切换 AVS2 解码模式，点击播放重新播放')
     updateTrackControlsState()
+  })
+  dom.canvasResolution.addEventListener('change', updateCanvasResolution)
+  new ResizeObserver(updateCanvasResolution).observe(dom.stage)
+  window.addEventListener('resize', updateCanvasResolution)
+  dom.renderBackendSelect.addEventListener('change', () => {
+    if (playbackEngine) stopPlaybackAndResetStage('已切换渲染器，点击播放重新播放')
+    replaceRenderCanvas()
+  })
+  dom.hlgBrightness.addEventListener('change', () => {
+    if (renderer?.backend !== 'webgpu') return
+    renderer.hlgBrightness = dom.hlgBrightness.value
+    dom.hlgGain.closest('label').hidden = !renderer.useHlgHdr
+    renderer.redrawHlg()
+  })
+  dom.hlgGain.addEventListener('input', () => {
+    const gain = dom.hlgGain.valueAsNumber
+    dom.hlgGainValue.value = gain.toFixed(1) + '×'
+    dom.hlgGain.style.setProperty('--fill', (gain - 1) * 50 + '%')
+    if (renderer?.backend !== 'webgpu') return
+    renderer.hlgGain = gain
+    renderer.redrawHlg()
   })
   dom.deinterlaceSelect.addEventListener('change', () => {
     if (wasmPlayer && playbackEngine === 'wasm') {

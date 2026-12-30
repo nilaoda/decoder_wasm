@@ -103,13 +103,14 @@ export function initCapabilities() {
   addChip('SharedArrayBuffer', hasSharedArrayBuffer)
   addChip('跨源隔离', crossOriginIsolated, 'COOP/COEP 跨源隔离')
   addChip('WebGL2', hasWebGl2)
+  addChip('WebGPU API', Boolean(navigator.gpu), '实际渲染后端和 HDR 画布状态见播放画面')
   const hdrModes = []
   if (gl && enableHdrOutput(gl, 'rec2100-hlg')) hdrModes.push('HLG')
   if (gl && enableHdrOutput(gl, 'rec2100-pq')) hdrModes.push('PQ')
   addChip(
     hdrModes.length ? `WebGL HDR · ${hdrModes.join(' / ')}` : 'WebGL HDR 不可用',
     hdrModes.length > 0,
-    'AVS2 原生 HDR 需要 WebGL 支持 Rec.2100 色彩空间和扩展动态范围',
+    'WebGL2 输出 HDR 需要浏览器支持 Rec.2100 色彩空间和扩展动态范围',
   )
 
   const warnings = []
@@ -127,13 +128,13 @@ export function initCapabilities() {
       warnings.push('当前页面未开启跨源隔离，AVS2 将使用单线程模式（多线程需要跨源隔离）。')
     }
   }
-  if (!hasWebGl2) {
-    warnings.push('当前浏览器不支持 WebGL2，WASM 视频无法渲染。')
+  if (!hasWebGl2 && !navigator.gpu) {
+    warnings.push('当前环境缺少 WebGPU 和 WebGL2，WASM 视频无法渲染。')
   }
   if (!mpegtsLoaded) {
     warnings.push('mpegts.js 未加载，通用 MSE 播放不可用。')
   }
-  dom.runtimeLabel.textContent = hasWebGl2 && hasSharedArrayBuffer && crossOriginIsolated
+  dom.runtimeLabel.textContent = (hasWebGl2 || navigator.gpu) && hasSharedArrayBuffer && crossOriginIsolated
     ? 'WASM 多线程可用'
     : '运行环境'
   dom.runtime.classList.toggle('warn', warnings.length > 0)
