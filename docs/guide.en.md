@@ -10,7 +10,9 @@ The WASM player prefers WebGPU and falls back to WebGL2 on initialization failur
 
 Press Space to play or pause, the arrow keys to seek five seconds, M to mute and F to toggle fullscreen. The inspector shows track metadata and decoder settings. The performance tab stops playback and runs isolated benchmarks, including a thread comparison for AVS2 on supported devices.
 
-**打开网络流** opens a dialog for continuous HTTP/HTTPS MPEG-TS live streams, including udpxy `/udp/` and `/rtp/` URLs, with single-connection probing, live buffering, status indicators, reconnect and optional AC-3/E-AC-3 to AAC transcoding for MSE. HTTPS pages require CORS and may be subject to mixed-content and local-network permissions; see the [live stream and browser limitation notes](player.md#网络直播与浏览器限制) and the optional `npm run live-proxy` helper for details (Chinese).
+Use **打开网络地址** to play an HTTP/HTTPS MPEG-TS URL. **自动识别** detects recordings and live streams. Seeking requires a valid HTTP 206 response with a readable `Content-Range` header and a detectable duration. Cross-origin servers must allow CORS and expose `Content-Range`. A full HTTP 200 response with a known size plays sequentially. For recordings without a known size, select **点播文件** to stop at EOF.
+
+**直播流** skips the Range probe for continuous streams, including udpxy `/udp/` and `/rtp/` URLs, with single-connection probing, live buffering, status indicators, reconnect and optional AC-3/E-AC-3 to AAC transcoding for MSE. HTTPS pages require CORS and may be subject to mixed-content and local-network permissions; see the [live stream and browser limitation notes](player.md#网络直播与浏览器限制) and the optional `npm run live-proxy` helper for details (Chinese).
 
 ## Installation and offline playback
 

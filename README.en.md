@@ -2,7 +2,7 @@
 
 **[Live demo](https://nilaoda.github.io/decoder_wasm/demo/)** · [简体中文](README.md)
 
-Decode AVS+, AVS2, H.264, MPEG-2, AC-3, E-AC-3, AAC and MPEG Audio, or encode AAC-LC with WebAssembly in browsers and Node.js. The repository includes prebuilt modules that load on demand and an MPEG-TS player for local files and live streams.
+Decode AVS+, AVS2, H.264, MPEG-2, AC-3, E-AC-3, AAC and MPEG Audio, or encode AAC-LC with WebAssembly in browsers and Node.js. The repository includes prebuilt modules that load on demand and an MPEG-TS player for local files, on-demand recordings and live streams.
 
 The player supports **AVS2 HDR rendering (HLG and PQ)**. It prefers WebGPU and falls back to WebGL2 if initialization fails. HDR output requires a compatible browser, operating system and display. For HLG video on WebGPU, you can adjust HDR brightness or switch to SDR tone mapping.
 
@@ -16,7 +16,7 @@ With Node.js 22 or later, run this command from the project root.
 npm run demo
 ```
 
-Open the URL printed in the terminal, drop a TS file with 188-byte packets and select your tracks. The browser reads the file locally. Use **打开网络流** to play continuous HTTP/HTTPS MPEG-TS live streams such as udpxy; see [browser limits and the optional local proxy](docs/player.md#网络直播与浏览器限制) (Chinese).
+Open the URL printed in the terminal, drop a TS file with 188-byte packets and select your tracks. The browser reads the file locally. Use **打开网络地址** to play HTTP/HTTPS MPEG-TS recordings or live streams such as udpxy. Seeking requires byte-range support and a detectable duration. [Network playback](docs/guide.en.md#player)
 
 The demo server enables cross-origin isolation for multithreaded AVS2. HEVC playback requires browser and OS support through MSE. The player can transcode AC-3 and E-AC-3 to stereo AAC in real time.
 

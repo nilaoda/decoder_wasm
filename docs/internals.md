@@ -57,7 +57,7 @@ demo/
   appearance.js         主题与拖放区波形
   controls.js           播放控件、音量及键盘快捷键
   monitor.js            媒体信息、实时性能与线程对比
-  live-dialog.js        网络流地址弹窗与错误说明
+  live-dialog.js        网络地址弹窗、点播与直播模式选择及错误说明
   fullscreen.js         全屏交互与控件自动隐藏
   hybrid-audio-player.js  mpegts.js 视频 + WASM AC-3/E-AC-3 混合播放回退引擎
   mpegts-file-loader.js mpegts.js 的本地 File 分片 customLoader
@@ -73,7 +73,7 @@ scripts/
   build-*.sh            各模块构建脚本（含 AVS2 单线程变体）
   prepare-fixtures.sh   从用户提供的样片抽取测试用 ES/PCM/YUV
   serve-demo.mjs        带 COOP/COEP 头的本地演示服务器
-  live-proxy.mjs        可选本地 CORS 直播代理（仅回环监听与私网目标）
+  live-proxy.mjs        可选本地 CORS 代理（支持直播及单个字节范围请求）
   benchmark*.mjs        基准脚本
   decode-worker.mjs     Worker 基准子脚本
 test/                  Node 内置测试

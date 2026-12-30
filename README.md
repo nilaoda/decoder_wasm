@@ -2,7 +2,7 @@
 
 **[在线体验](https://nilaoda.github.io/decoder_wasm/demo/)** · [English](README.en.md)
 
-在浏览器和 Node.js 中使用 WebAssembly 解码 AVS+、AVS2、H.264、MPEG-2、AC-3、E-AC-3、AAC 和 MPEG Audio，并编码 AAC-LC。仓库提供按需加载的预编译模块和支持本地文件与网络直播的 MPEG-TS 播放器。
+在浏览器和 Node.js 中使用 WebAssembly 解码 AVS+、AVS2、H.264、MPEG-2、AC-3、E-AC-3、AAC 和 MPEG Audio，并编码 AAC-LC。仓库提供按需加载的预编译模块和支持本地文件、网络点播和直播的 MPEG-TS 播放器。
 
 播放器支持 **AVS2 HDR 渲染（HLG / PQ）**，优先使用 WebGPU，初始化失败时自动回退到 WebGL2。HDR 输出需要浏览器、系统和显示器共同支持。使用 WebGPU 播放 HLG 片源时，可调节 HDR 亮度或切换到 SDR 显示。
 
@@ -16,7 +16,7 @@
 npm run demo
 ```
 
-打开终端显示的播放器地址，拖入 188 字节包长的 TS 文件，选择轨道后播放。文件在浏览器本地读取；也可点击「打开网络流」播放 HTTP/HTTPS 连续 MPEG-TS 直播（如 udpxy），浏览器限制与可选本地代理见[播放器文档](docs/player.md#网络直播与浏览器限制)。
+打开终端显示的播放器地址，拖入 188 字节包长的 TS 文件，选择轨道后播放。本地文件由浏览器直接读取。点击「打开网络地址」可播放 HTTP/HTTPS TS 文件直链或直播流（如 udpxy）。服务器支持 Range 且可识别时长时，可拖动进度条定位。[网络播放与代理设置](docs/player.md#网络点播)
 
 AVS2 多线程需要跨源隔离，本地服务已启用。HEVC 播放依赖浏览器和系统的 MSE 支持，播放器可将 AC-3 / E-AC-3 实时转为立体声 AAC。
 
