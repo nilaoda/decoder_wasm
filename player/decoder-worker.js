@@ -18,6 +18,7 @@ function closeDecoder() {
 // renderer, and cap idle storage even when a stream changes resolution.
 const freePlanes = []
 const MAX_FREE_PLANES = 18
+const STRIP_BYTES = 512 * 1024
 let copyMs = 0
 
 function recycle(buffers) {
@@ -27,17 +28,45 @@ function recycle(buffers) {
   }
 }
 
+function takePlane(size) {
+  const index = freePlanes.findIndex(buffer => buffer.byteLength === size)
+  if (index < 0) return new Uint8Array(size)
+  return new Uint8Array(freePlanes.splice(index, 1)[0])
+}
+
+// Copy in cache-sized strips so only a small scratch buffer is needed.
+function packPicture(frame) {
+  const { width, height, planes: [y, u, v] } = frame
+  const mod = loaded.module
+  const stride = width * 4
+  const lines = Math.floor(STRIP_BYTES / stride)
+  if (!lines || width % 8 || width !== y.width || height !== y.height
+      || u.width * 2 !== width || u.height * 2 !== height
+      || u.width !== v.width || u.height !== v.height || u.stride !== v.stride) return false
+  const data = takePlane(stride * u.height)
+  for (let row = 0; row < u.height; row += lines) {
+    const rows = Math.min(lines, u.height - row)
+    mod._avs2w_pack_420(
+      state.scratch, y.data.byteOffset + row * 2 * y.stride,
+      u.data.byteOffset + row * u.stride, v.data.byteOffset + row * v.stride,
+      y.stride / 2, u.stride / 2, width, rows,
+    )
+    data.set(mod.HEAPU8.subarray(state.scratch, state.scratch + rows * stride), row * stride)
+  }
+  frame.packed420 = true
+  frame.planes = [{ data, width: u.width, height: u.height, stride }]
+  return true
+}
+
 function copyPicture(frame) {
   const started = performance.now()
-  for (const plane of frame.planes) {
-    const source = plane.data
-    const index = freePlanes.findIndex(buffer => buffer.byteLength === source.byteLength)
-    const data = index < 0
-      ? new Uint8Array(source.byteLength)
-      : new Uint8Array(freePlanes.splice(index, 1)[0])
-    // WebGL uses UNPACK_ROW_LENGTH, so keep davs2's stride and copy once.
-    data.set(source)
-    plane.data = data
+  const packed = state.scratch && frame.bitDepth === 10 && packPicture(frame)
+  if (!packed) {
+    for (const plane of frame.planes) {
+      const data = takePlane(plane.data.byteLength)
+      data.set(plane.data)
+      plane.data = data
+    }
   }
   copyMs += performance.now() - started
   return frame
@@ -132,6 +161,7 @@ function serializeAvs2Frame(frame) {
       bytesPerSample: frame.bytesPerSample,
       pts: Number.isFinite(frame.pts) && frame.pts >= 0 ? frame.pts : null,
       colorSpace: frame.colorSpace ?? null,
+      packed420: Boolean(frame.packed420),
       planes,
     },
     transfer: planes.map((plane) => plane.buffer),
@@ -153,14 +183,19 @@ async function handleInit(msg) {
   closeDecoder()
   state = null
   loaded = await loadDecoder(msg.kind, msg.options)
+  // Allocate before obtaining frame views: growing a non-shared WASM heap
+  // would otherwise detach the current picture. Older bundles use planar YUV.
+  const scratch = msg.options?.pack420 && loaded.module._avs2w_pack_420
+    ? loaded.module._malloc(STRIP_BYTES) : 0
   state = {
     kind: msg.kind,
+    scratch,
     threads: msg.options?.threads,
     singleThread: loaded.singleThread,
-    pooled: msg.kind === 'avs2' && !loaded.singleThread,
+    pooled: msg.kind === 'avs2' && (!loaded.singleThread || Boolean(scratch)),
   }
   if (msg.kind === 'avs2') ensureDecoder()
-  return { info: state }
+  return { info: { kind: state.kind, singleThread: state.singleThread, pooled: state.pooled } }
 }
 
 // AVERROR_INVALIDDATA is recoverable for a single framed AC-3/E-AC-3 packet.

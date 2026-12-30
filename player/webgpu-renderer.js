@@ -15,6 +15,7 @@ struct Options {
   hlgGainPercent: u32, // zero selects SDR highlight adaptation
   outputWidth: u32,
   outputHeight: u32,
+  packed: u32,
 }
 @group(0) @binding(4) var<uniform> options: Options;
 
@@ -142,10 +143,49 @@ fn displayP3(light: vec3f) -> vec3f {
                 x * 12.92, x <= vec3f(0.0031308));
 }
 
+fn decode10(yCode: f32, uCode: f32, vCode: f32) -> vec4f {
+  let y = (yCode - 64.0) / 876.0;
+  let u = (uCode - 512.0) / 896.0;
+  let v = (vCode - 512.0) / 896.0;
+  let rgb = saturate(vec3f(y + 1.4746*v, y - 0.16455*u - 0.57135*v, y + 1.8814*u));
+  return vec4f(rgb, 1);
+}
+
+fn average3x3(p: vec2i) -> f32 {
+  var sum = 0u;
+  for (var row = -1; row <= 1; row++) {
+    for (var col = -1; col <= 1; col++) {
+      let q = p + vec2i(col, row);
+      if (options.packed != 0u) {
+        let block = textureLoad(planeY, q / 2, 0);
+        sum += block[(q.y & 1) * 2 + (q.x & 1)] & 1023u;
+      } else {
+        sum += textureLoad(planeY, q, 0).r;
+      }
+    }
+  }
+  return f32(sum) / 9.0;
+}
+
 fn sampleVideo(position: vec4f) -> vec4f {
-  let source = textureDimensions(planeY);
+  let size = textureDimensions(planeY);
+  let source = select(size, size * 2u, options.packed != 0u);
   let output = vec2u(options.outputWidth, options.outputHeight);
   let p = vec2i(position.xy * vec2f(source) / vec2f(output));
+  if (options.packed != 0u) {
+    // One texel holds a 2x2 luma block in raster order. Its spare high
+    // bits carry the corresponding U and V, split 6+4 by avs2w_pack_420.
+    let block = textureLoad(planeY, p / 2, 0);
+    let samples = vec4f(block & vec4u(1023));
+    var y = samples[(p.y & 1) * 2 + (p.x & 1)];
+    if (all(output == size)) {
+      y = dot(samples, vec4f(0.25));
+    } else if (all(output * 3u == source)) {
+      y = average3x3(p);
+    }
+    let uv = (block.xz >> vec2u(10)) | ((block.yw >> vec2u(10)) << vec2u(6));
+    return decode10(y, f32(uv.x), f32(uv.y));
+  }
   let cb = f32(textureLoad(planeU, p / 2, 0).r);
   let cr = f32(textureLoad(planeV, p / 2, 0).r);
   if (options.depth == 8u) {
@@ -161,19 +201,9 @@ fn sampleVideo(position: vec4f) -> vec4f {
     sampleY = (sampleY + luma(planeY, p - vec2i(1, 0))
              + luma(planeY, p - vec2i(0, 1)) + luma(planeY, p - vec2i(1, 1))) * 0.25;
   } else if (all(source == 3u * output)) {
-    sampleY = 0.0;
-    for (var row = -1; row <= 1; row++) {
-      for (var col = -1; col <= 1; col++) {
-        sampleY += luma(planeY, p + vec2i(col, row)) / 9.0;
-      }
-    }
+    sampleY = average3x3(p);
   }
-  let y = (sampleY - 64.0) / 876.0;
-  let u = (cb - 512.0) / 896.0;
-  let v = (cr - 512.0) / 896.0;
-  let rgb = clamp(vec3f(y + 1.4746*v, y - 0.16455*u - 0.57135*v, y + 1.8814*u),
-                  vec3f(0), vec3f(1));
-  return vec4f(rgb, 1);
+  return decode10(sampleY, cb, cr);
 }
 
 @fragment fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
@@ -254,7 +284,7 @@ class WebGpuRenderer {
     this.standard = standard
     this.extended = extended
     this.maxWidth = Infinity
-    this.options = new Int32Array(7)
+    this.options = new Int32Array(8)
     this.hlgBrightness = 'auto'
     this.hlgGain = 1
     this.hdrDisplay = globalThis.matchMedia?.('(dynamic-range: high)')
@@ -331,15 +361,17 @@ class WebGpuRenderer {
     this.configure(mode)
     const { device } = this
     const planes = [...frame.planes]
+    this.packed = Boolean(frame.packed420)
+    const planarFormat = frame.bitDepth === 8 ? 'r8uint' : 'r16uint'
     if (frame.bitDepth === 8) planes.push(planes[0])
     for (const plane of planes) {
       this.textures.push(device.createTexture({
         size: [plane.width, plane.height],
-        format: frame.bitDepth === 8 ? 'r8uint' : 'r16uint',
+        format: this.packed ? 'rgba16uint' : planarFormat,
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       }))
     }
-    const [y, u, v, prev = y] = this.textures.map(texture => texture.createView())
+    const [y, u = y, v = y, prev = y] = this.textures.map(texture => texture.createView())
     const group = (current, previous) => device.createBindGroup({
       layout: this.pipeline.getBindGroupLayout(0),
       entries: [
@@ -374,7 +406,7 @@ class WebGpuRenderer {
     if (this.error) throw this.error
     resizeVideoCanvas(this.canvas, frame, this.maxWidth)
     const mode = hdrSourceMode(frame)
-    if (this.depth !== frame.bitDepth || this.mode !== mode
+    if (this.depth !== frame.bitDepth || this.mode !== mode || this.packed !== Boolean(frame.packed420)
         || this.sourceWidth !== frame.width || this.sourceHeight !== frame.height) {
       this.allocate(frame, mode)
     }
@@ -400,6 +432,7 @@ class WebGpuRenderer {
       : 0
     this.options[5] = this.canvas.width
     this.options[6] = this.canvas.height
+    this.options[7] = this.packed ? 1 : 0
     device.queue.writeBuffer(this.uniform, 0, this.options)
     const encoder = device.createCommandEncoder()
     if (this.hdrMode && (this.tableMode !== this.hdrMode || this.tableGain !== this.options[4])) {

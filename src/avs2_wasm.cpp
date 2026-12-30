@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include <emscripten/emscripten.h>
+#include <wasm_simd128.h>
 
 #include "davs2.h"
 
@@ -157,6 +158,32 @@ EMSCRIPTEN_KEEPALIVE int avs2w_colour_primaries(Avs2WasmDecoder *d) { return d ?
 EMSCRIPTEN_KEEPALIVE int avs2w_transfer_characteristics(Avs2WasmDecoder *d) { return d ? (int)d->seq.transfer_characteristics : 0; }
 EMSCRIPTEN_KEEPALIVE int avs2w_matrix_coefficients(Avs2WasmDecoder *d) { return d ? (int)d->seq.matrix_coefficients : 0; }
 EMSCRIPTEN_KEEPALIVE int avs2w_sample_range(Avs2WasmDecoder *d) { return d ? (int)d->seq.sample_range : 0; }
+
+// Four Y samples use the low ten bits of an RGBA16Uint texel. Split U
+// between R/G and V between B/A so no signal bits are discarded.
+EMSCRIPTEN_KEEPALIVE void avs2w_pack_420(uint16_t *out, const uint16_t *y,
+    const uint16_t *u, const uint16_t *v, int y_stride, int uv_stride, int width, int rows)
+{
+    for (int row = 0; row < rows; row++) {
+        for (int x = 0; x < width; x += 8) {
+            const v128_t cb = wasm_v128_load64_zero(u + x / 2);
+            const v128_t cr = wasm_v128_load64_zero(v + x / 2);
+            const v128_t uv = wasm_i64x2_shuffle(cb, cr, 0, 2);
+            const v128_t low = wasm_i16x8_shl(uv, 10);
+            const v128_t high = wasm_i16x8_shl(wasm_u16x8_shr(uv, 6), 10);
+            const v128_t top = wasm_v128_or(wasm_v128_load(y + x),
+                wasm_i16x8_shuffle(low, high, 0, 8, 1, 9, 2, 10, 3, 11));
+            const v128_t bottom = wasm_v128_or(wasm_v128_load(y + y_stride + x),
+                wasm_i16x8_shuffle(low, high, 4, 12, 5, 13, 6, 14, 7, 15));
+            wasm_v128_store(out, wasm_i32x4_shuffle(top, bottom, 0, 4, 1, 5));
+            wasm_v128_store(out + 8, wasm_i32x4_shuffle(top, bottom, 2, 6, 3, 7));
+            out += 16;
+        }
+        y += y_stride * 2;
+        u += uv_stride;
+        v += uv_stride;
+    }
+}
 
 EMSCRIPTEN_KEEPALIVE void avs2w_refresh(void) { avs2_refresh_memory(); }
 

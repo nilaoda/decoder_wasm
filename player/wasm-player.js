@@ -252,6 +252,7 @@ export class WasmPlayer {
         const initVideo = async singleThread => {
           session.videoWorker = new DecoderWorkerClient(videoDecoderKind(videoCodec), {
             ...this.resources,
+            pack420: avs2 && this.renderer?.backend === 'webgpu',
             threads: singleThread ? 1 : threads,
             singleThread,
             skipNonReferenceFrames: skipNonReferenceFrames ?? (singleThread ? 'auto' : false),

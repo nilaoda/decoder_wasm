@@ -1,5 +1,5 @@
 // Keep this worker at the project root so it controls demo/, src/ and dist/.
-const revision = '13'
+const revision = '14'
 const scope = self.registration.scope
 const cachePrefix = `decoder-wasm:${scope}:`
 const cacheName = cachePrefix + revision

@@ -100,6 +100,8 @@ LICENSES/               第三方许可文本（LGPL-2.1 / GPL-2.0 / GPL-3.0 / E
 - `davs2_decoder_recv_frame` 只要输出顺序就绪就立即返回（4 线程首帧从发送第 9 帧提前到第 7 帧），未就绪时非阻塞快速返回。
 - JS 封装默认 `copyFrames: false` 零拷贝返回带 stride 的平面视图（相比逐行复制，4 线程 130 帧基准从 68 fps 提升到 80 fps）；需要脱离 WASM 生命周期保存时再设 `copyFrames: true`。
 
+WebGPU 播放 10-bit AVS2 4:2:0 时，Worker 使用 WASM SIMD 将每个 2×2 亮度块和对应的 U、V 打包为一个 `rgba16uint` 纹素。四个通道各用低 10 位保存亮度，R/G 和 B/A 的高位分别按 6+4 位保存 U、V。每帧通过单个可转移缓冲区上传，3840×2160 时为 16,588,800 字节。打包按行分段复用 512 KiB 暂存区，保留原始分辨率和精度。平面格式不匹配、宽度非 8 的倍数或暂存区不可用时走三平面路径。底层解码 API 仍返回独立的 Y、U、V 平面。
+
 ### AAC 编码器（FFmpeg master NMR）
 
 - FFmpeg master（2026-12-28 快照，提交 `d65878e7`）重写了原生 AAC 编码器的核心搜索/心理声学/带宽控制和码率控制，并默认使用新的 `aac_coder=nmr`（Noise-to-mask ratio scalefactor trellis）。

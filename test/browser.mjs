@@ -152,6 +152,59 @@ test('HLG adapts highlights to the display and redraws a paused frame', async t 
   assert.deepEqual(pixels.manual, pixels.sdr)
 })
 
+test('Packed AVS2 matches padded planar YUV at native and reduced canvas sizes', async t => {
+  const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
+  await page.goto(url)
+  const result = await page.evaluate(async () => {
+    const { createVideoRenderer } = await import('../player/yuv-renderer.js')
+    const { loadAvs2SingleDecoder } = await import('../src/avs2-single-decoder.js')
+    const canvas = document.createElement('canvas')
+    const renderer = await createVideoRenderer(canvas)
+    try {
+      if (renderer.backend !== 'webgpu') return null
+      const { module } = await loadAvs2SingleDecoder()
+      const width = 48
+      const height = 24
+      const pitch = 64
+      const bytes = pitch * height * 2
+      const y = module._malloc(bytes * 3)
+      const u = y + bytes
+      const v = u + bytes / 4
+      const out = v + bytes / 4
+      const data = new Uint16Array(module.HEAPU8.buffer, y, bytes * 3 / 4)
+      for (let i = 0; i < data.length; i++) data[i] = (i * 109 + 71) % 1024
+      module._avs2w_pack_420(out, y, u, v, pitch, pitch / 2, width, height / 2)
+      const plane = (ptr, width, height, stride) => ({
+        width, height, stride, data: module.HEAPU8.slice(ptr, ptr + height * stride),
+      })
+      const planar = [
+        plane(y, width, height, pitch * 2),
+        plane(u, width / 2, height / 2, pitch),
+        plane(v, width / 2, height / 2, pitch),
+      ]
+      const packed = [plane(out, width / 2, height / 2, width * 4)]
+      module._free(y)
+      const context = document.createElement('canvas').getContext('2d')
+      function render(planes) {
+        renderer.render({ width, height, bitDepth: 10, planes, packed420: planes === packed })
+        context.drawImage(canvas, 0, 0)
+        return context.getImageData(0, 0, canvas.width, canvas.height).data
+      }
+      return [width, width / 2, width / 3].map(limit => {
+        renderer.setCanvasLimit(limit)
+        const reference = render(planar)
+        const actual = render(packed)
+        return reference.some(value => value > 0 && value < 255)
+          && actual.every((value, i) => value === reference[i])
+      })
+    } finally {
+      renderer.dispose()
+    }
+  })
+  if (!result) return t.skip('requires WebGPU')
+  assert.deepEqual(result, [true, true, true])
+})
+
 test('Default video backend falls back when WebGPU has no adapter', async t => {
   const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
   await page.goto(url)
