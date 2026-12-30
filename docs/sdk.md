@@ -7,7 +7,7 @@
 直接安装指定版本的 SDK 精简包：
 
 ```bash
-npm install https://github.com/nilaoda/decoder_wasm/releases/download/v0.2.1/decoder-wasm-sdk-0.2.1.tar.gz
+npm install https://github.com/nilaoda/decoder_wasm/releases/download/v0.3.0/decoder-wasm-sdk-0.3.0.tar.gz
 ```
 
 安装后可使用 `import { createPlayer } from 'decoder-wasm'`。网页项目使用打包工具时，需确保 Worker 和 WASM 文件能按原相对路径加载。也可以将 `node_modules/decoder-wasm/` 整个目录复制到 `public/decoder-wasm/`，按下方示例从静态目录导入。
