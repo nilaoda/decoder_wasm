@@ -2,7 +2,9 @@
 
 **[Live demo](https://nilaoda.github.io/decoder_wasm/demo/)** · [简体中文](README.md)
 
-Decode AVS+, AVS2, H.264, MPEG-2, AC-3, E-AC-3, AAC and MPEG Audio, or encode AAC-LC with WebAssembly in browsers and Node.js. The repository includes prebuilt modules that load on demand and a local MPEG-TS player.
+Decode AVS+, AVS2, H.264, MPEG-2, AC-3, E-AC-3, AAC and MPEG Audio, or encode AAC-LC with WebAssembly in browsers and Node.js. The repository includes prebuilt modules that load on demand and an MPEG-TS player for local files and live streams.
+
+The player supports **AVS2 HDR rendering (HLG and PQ)**. It prefers WebGPU and falls back to WebGL2 if initialization fails. HDR output requires a compatible browser, operating system and display. For HLG video on WebGPU, you can adjust HDR brightness or switch to SDR tone mapping.
 
 Install the player as a standalone app or use it offline in your browser once caching is complete. [Installation and updates](docs/guide.en.md#installation-and-offline-playback)
 
