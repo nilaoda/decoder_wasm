@@ -1,5 +1,6 @@
 export type AudioCodec = 'ac3' | 'eac3' | 'aac' | 'aac-latm' | 'mpeg-audio' | 'mp1' | 'mp2' | 'mp3'
 export type VideoCodec = 'mpeg2' | 'mpeg2video' | 'h264' | 'avs+' | 'avsplus' | 'avs2'
+export type Smoothing = 'off' | 'standard'
 export type Deinterlace = 'auto' | 'off' | 'force'
 export type Bytes = Uint8Array | ArrayBuffer
 export const audioCodecs: readonly AudioCodec[]
@@ -179,6 +180,7 @@ export interface PlayerStats extends MediaInfo {
   renderBackend: 'webgl2' | 'webgpu' | null
   hdrMode: 'HLG' | 'PQ' | null
   hdrRequested: boolean
+  smoothing: Smoothing
   audioOnly: boolean
   renderedFrames: number
   decodedFrames: number
@@ -212,6 +214,7 @@ export interface PlayerOptions extends PlayOptions {
   workerUrl?: string | URL
   wasmBaseUrl?: string | URL
   deinterlace?: Deinterlace
+  smoothing?: Smoothing
   onStateChange?(state: MediaInfo & { status: 'loading' | 'playing' | 'paused' | 'ended' }): void
   onMediaInfo?(info: MediaInfo): void
   onStats?(stats: PlayerStats): void
@@ -239,6 +242,7 @@ export interface Player {
   setMuted(muted: boolean): void
   setAudioOffsetMs(ms: number): void
   setDeinterlace(mode: Deinterlace): Deinterlace
+  setSmoothing(mode: Smoothing): Smoothing
 }
 export function createWasmPlayer(options?: PlayerOptions): Promise<Player>
 export const createPlayer: typeof createWasmPlayer

@@ -189,6 +189,7 @@ function updateTrackControlsState() {
   const hideRenderer = benchmarking || !wasm || (hasFile && !videoSupported)
   dom.renderBackendSelect.closest('label').hidden = hideRenderer
   dom.canvasResolution.closest('label').hidden = hideRenderer
+  dom.smoothingSelect.closest('label').hidden = hideRenderer
   dom.deinterlaceSelect.closest('label').hidden = benchmarking || !wasm || (hasFile && (!videoSupported || avs2Selected))
   dom.wasmCodecSelect.closest('label').hidden = !wasm && dom.benchmarkPage.hidden
   dom.audioOffsetInput.closest('label').hidden = benchmarking || (hasFile && (!audioSupported || (!wasm && !hybridAudioPlayer)))
@@ -1033,6 +1034,7 @@ async function startWasmPlayback(options = {}) {
       return renderer
     },
     deinterlace: dom.deinterlaceSelect.value,
+    smoothing: dom.smoothingSelect.value,
     onState: handleWasmState,
     onStats: handleWasmStats,
     onEnded: handleWasmEnded,
@@ -1451,6 +1453,9 @@ function bindPlayerControls() {
     if (renderer?.backend !== 'webgpu') return
     renderer.hlgGain = gain
     renderer.redrawHlg()
+  })
+  dom.smoothingSelect.addEventListener('change', () => {
+    wasmPlayer?.setSmoothing(dom.smoothingSelect.value)
   })
   dom.deinterlaceSelect.addEventListener('change', () => {
     if (wasmPlayer && playbackEngine === 'wasm') {

@@ -225,6 +225,7 @@ export async function createWasmPlayer(options = {}) {
     seekBytes: offset => seek(offset, true),
     pause: () => engine.setPaused(true),
     setDeinterlace: mode => engine.setDeinterlace(mode),
+    setSmoothing: mode => engine.setSmoothing(mode),
     setAudioOffsetMs: ms => engine.setAudioOffsetMs(ms),
     get currentTime() { return position + engine.currentTime },
     setMuted(value) {

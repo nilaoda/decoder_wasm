@@ -36,6 +36,7 @@ async function start(url, live) {
 
 在用户点击时调用 `start(url, true)` 播放连续 HTTP MPEG-TS，或调用 `start(url, false)` 播放录像。输入还可以是本地 File、Blob、ReadableStream 或带有 `size` 和异步 `readRange(start, end, signal)` 方法的对象。字节范围包含起点，不含终点。传入 URL 时可通过 `headers` 添加请求头。跨域录像服务需要支持 HTTP 206 和 CORS，并向脚本公开 `Content-Range`。普通 HTTP 直播可以没有 Content-Length。
 
+- `smoothing: 'standard'`（默认）按刷新节奏选帧，`'off'` 直接使用 Web Audio 时钟。播放中调用 `player.setSmoothing(mode)` 切换，`onStats` 的 `smoothing` 返回当前设置。两种模式均按原速播放源帧。
 - WASM 视频默认使用 `renderBackend: 'webgpu'`。初始化失败时回退到 WebGL2，触发 `onWarning` 的 `webgpu-fallback`。可在创建播放器时指定 `renderBackend: 'webgl2'`。浏览器会锁定画布上下文类型，切换后端时请传入新的 canvas。
 - `onStats` 的 `renderBackend` 表示实际后端，纯音频时为 `null`。`hdrRequested` 表示识别到符合条件的 HDR 片源，`hdrMode` 为画布启用的 `'HLG'`、`'PQ'` 或 `null`。屏幕实际亮度取决于设备与系统设置。
 - AVS2 默认使用 `threads: 'auto'`。浏览器报告 1、2–4、5–7、8–11、12 个及以上逻辑处理器时，分别选用 1、2、4、6、8 线程。可传入 1–8 手动指定。缺少跨源隔离或共享内存时回退到单线程。

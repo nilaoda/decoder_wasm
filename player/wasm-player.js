@@ -4,6 +4,7 @@
 // presentation timing.
 
 import { createPlaybackAudio } from './playback-audio.js'
+import { PresentationClock } from './presentation-clock.js'
 import { LiveBuffer } from './live-buffer.js'
 import { readChunks, waitForResult } from './source.js'
 import { DecoderWorkerClient } from './decoder-client.js'
@@ -68,6 +69,7 @@ export class WasmPlayer {
     workerUrl,
     wasmBaseUrl,
     deinterlace = 'auto',
+    smoothing = 'standard',
   }) {
     this.renderer = renderer
     this.getRenderer = getRenderer
@@ -81,6 +83,7 @@ export class WasmPlayer {
     this.deinterlaceMode = normalizeDeinterlaceMode(deinterlace)
     this.volume = 1
     this.active = null
+    this.setSmoothing(smoothing)
   }
 
   get deinterlace() {
@@ -111,6 +114,15 @@ export class WasmPlayer {
       this.active.deinterlace = this.deinterlaceMode
     }
     return this.deinterlaceMode
+  }
+
+  setSmoothing(mode) {
+    if (mode !== 'off' && mode !== 'standard') {
+      throw new RangeError('Expected off or standard')
+    }
+    this.smoothing = mode
+    this.active?.clock.reset()
+    return mode
   }
 
   setVolume(volume) {
@@ -171,6 +183,7 @@ export class WasmPlayer {
       videoEsQueue: [],
       audioEsQueue: [],
       displayQueue: [],
+      clock: new PresentationClock(),
       decodedFrames: 0,
       decodedFrameIndex: 0,
       renderedFrames: 0,
@@ -321,13 +334,13 @@ export class WasmPlayer {
       this.#runVideoPump(session)
     }
     this.#runAudioPump(session)
-    const renderTick = () => {
+    const renderTick = timestamp => {
       if (session.stopped) {
         return
       }
       try {
         if (!session.paused || (session.hasVideo && !session.lastFrame)) {
-          this.#renderTick(session)
+          this.#renderTick(session, timestamp)
         }
         if (!session.paused) this.#emitStats(session)
       } catch (error) {
@@ -355,6 +368,7 @@ export class WasmPlayer {
       return session.paused
     }
     session.paused = paused
+    session.clock.reset()
     if (!session.parser) return paused
     if (paused) {
       session.ctx.suspend().catch(() => {})
@@ -452,6 +466,7 @@ export class WasmPlayer {
     session.videoEsQueue.length = 0
     session.audioEsQueue.length = 0
     session.displayQueue.length = 0
+    session.clock.reset()
     session.ptsSamples.length = 0
     session.basePts = session.lastVideoTimestamp = session.firstVideoTimestamp = null
     session.timelineStartPts = null
@@ -772,8 +787,10 @@ export class WasmPlayer {
     session.audioFrames += 1
   }
 
-  #renderTick(session) {
-    const now = session.ctx.currentTime
+  #renderTick(session, timestamp) {
+    const audioTime = session.ctx.currentTime
+    const now = this.smoothing === 'off' || session.paused || session.audioOnly
+      ? audioTime : session.clock.time(timestamp, audioTime, performance.now())
     if (session.startCtxTime === null) {
       if (session.displayQueue.length === 0) {
         if (session.videoFlushed && session.decodedFrameIndex === 0) {
@@ -787,7 +804,7 @@ export class WasmPlayer {
       // Align the playback timeline to the first decodable video frame and
       // drop audio ahead of it (e.g. mid-GOP file starts or audio lead-in).
       session.timelineStartPts = videoStartPts
-      session.startCtxTime = now + (session.live?.preRoll ?? PRE_ROLL_SECONDS)
+      session.startCtxTime = audioTime + (session.live?.preRoll ?? PRE_ROLL_SECONDS)
     }
     // A paused seek still needs one picture while the audio clock is suspended.
     if (!session.paused && now < session.startCtxTime) return
@@ -924,6 +941,7 @@ export class WasmPlayer {
       bitDepth: frame?.bitDepth ?? 0,
       deinterlaced: Boolean(session.lastPresentation?.deinterlace),
       deinterlaceMode: session.deinterlace,
+      smoothing: this.smoothing,
       renderBackend: session.audioOnly ? null : this.renderer?.backend ?? null,
       hdrMode: frame ? this.renderer?.hdrMode ?? null : null,
       hdrRequested: Boolean(frame && this.renderer?.hdrRequested),

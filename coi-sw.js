@@ -1,5 +1,5 @@
 // Keep this worker at the project root so it controls demo/, src/ and dist/.
-const revision = '12'
+const revision = '13'
 const scope = self.registration.scope
 const cachePrefix = `decoder-wasm:${scope}:`
 const cacheName = cachePrefix + revision
@@ -16,7 +16,7 @@ const files = [
   ].map(name => `demo/${name}.js`),
   ...[
     'index', 'audio-remuxer', 'decoder-client', 'decoder-worker', 'live-buffer', 'playback-audio',
-    'remux-loader', 'source', 'ts-seek', 'ts-utils', 'wasm-player', 'yuv-renderer', 'webgpu-renderer',
+    'remux-loader', 'source', 'ts-seek', 'ts-utils', 'wasm-player', 'presentation-clock', 'yuv-renderer', 'webgpu-renderer',
   ].map(name => `player/${name}.js`),
   ...[
     'audio-decoder', 'aac-encoder', 'ac3-decoder', 'audio-frames', 'avs-plus-decoder', 'avs2-decoder',
