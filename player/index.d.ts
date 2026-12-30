@@ -44,6 +44,7 @@ export class TsStreamParser {
     onPacket?(packet: Uint8Array, pid: number): void
     onDiscontinuity?(pid: number): void
   })
+  reset(): void
   push(chunk: Bytes): void
   flush(): void
 }
@@ -73,7 +74,66 @@ export interface TsSource {
   chunks(options?: { offset?: number; signal?: AbortSignal }): AsyncGenerator<Uint8Array>
   close(reason?: unknown): void
 }
+export class TsSourceError extends Error {
+  code: string
+  status?: number
+  cause?: unknown
+}
 export function openTsSource(input: TsInput, options?: SourceOptions): Promise<TsSource>
+
+export type LiveStatus = 'idle' | 'connecting' | 'probing' | 'buffering' | 'reconnecting'
+export interface LiveStatusEvent {
+  status: LiveStatus
+  attempt?: number
+  delay?: number
+  reconnect?: boolean
+  error?: Error
+}
+export interface LiveSourceEvent {
+  type: 'status' | 'reconnect'
+  info?: ProbeResult
+  attempt?: number
+  status?: LiveStatus
+  delay?: number
+  error?: Error
+}
+export interface ReconnectOptions {
+  minDelay?: number
+  maxDelay?: number
+  factor?: number
+  stallTimeout?: number
+  probeTimeout?: number
+}
+export interface LiveSourceOptions {
+  headers?: HeadersInit
+  signal?: AbortSignal
+  maxProbeBytes?: number
+  reconnect?: boolean | ReconnectOptions
+  stallTimeout?: number
+  probeTimeout?: number
+  minDelay?: number
+  maxDelay?: number
+  factor?: number
+  onStatus?(event: LiveStatusEvent): void
+}
+export interface LiveTsSource extends Omit<TsSource, 'file'> {
+  readonly live: true
+  readonly file: null
+  readonly redactedUrl: string
+  readonly status: LiveStatus
+  readonly bytesReceived: number
+  setReconnect(reconnect?: boolean | ReconnectOptions): boolean
+  subscribe(listener: (event: LiveSourceEvent) => void): () => void
+}
+export class LiveSourceError extends Error {
+  code: 'INVALID_URL' | 'CONNECTION_FAILED' | 'HTTP_ERROR' | 'PROBE_TIMEOUT' | 'PROBE_FAILED'
+    | 'STALL_TIMEOUT' | 'STREAM_ENDED' | 'LIVE_TRACKS_CHANGED' | string
+  status?: number
+  info?: ProbeResult
+  cause?: unknown
+}
+export function openLiveTsSource(input: string | URL, options?: LiveSourceOptions): Promise<LiveTsSource>
+export function redactUrl(value: string | URL): string
 export function readFirstPesTiming(file: Seekable, pid: number, options?: { maxBytes?: number; signal?: AbortSignal }):
   Promise<{ pts: number; dts: number | null } | null>
 export function readTsDuration(file: Seekable, videoPid?: number | null, options?: { signal?: AbortSignal }):
@@ -157,6 +217,18 @@ export function createAudioRemuxer(options: AudioRemuxerOptions): Promise<AudioR
 export function isAacTranscodeSupported(): Promise<boolean>
 export function createRemuxAudioLoader(mpegts: object, file: Seekable, video: Track, audio: Track): new (...args: unknown[]) => object
 
+export interface LiveLoaderOptions {
+  source: LiveTsSource | TsSource
+  videoTrack?: Track
+  audioTrack?: Track
+  onLoading?(codec: string, loading: Promise<unknown>): void
+  wasmBaseUrl?: string | URL
+  getBufferedAhead?(): number
+  maxBufferedSeconds?: number
+}
+export function createLiveTsLoader(mpegts: object, options: LiveLoaderOptions): new (...args: unknown[]) => object
+export function createLiveRemuxAudioLoader(mpegts: object, options: LiveLoaderOptions): new (...args: unknown[]) => object
+
 export interface LiveConfig {
   targetLatency?: number
   maxBufferDuration?: number
@@ -205,6 +277,8 @@ export interface PlayOptions extends SourceOptions {
   singleThread?: boolean
   skipNonReferenceFrames?: 'auto' | boolean
   liveConfig?: LiveConfig
+  reconnect?: boolean | ReconnectOptions
+  onLiveStatus?(event: LiveStatusEvent): void
   audioOffsetMs?: number
 }
 export interface PlayerOptions extends PlayOptions {

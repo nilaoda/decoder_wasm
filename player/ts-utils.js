@@ -999,6 +999,23 @@ export class TsStreamParser {
     this.audioSplitter?.flush()
   }
 
+  #resetPid(pid, assembler) {
+    assembler.active = null
+    if (pid === this.videoPid) {
+      this.videoSplitter = new this.videoSplitter.constructor(this.videoSplitter.onFrame)
+    } else {
+      this.audioSplitter = new AudioFrameSplitter(this.audioSplitter.codec, this.audioSplitter.onFrame)
+    }
+  }
+
+  reset() {
+    for (const [pid, assembler] of this.pesAssemblers) this.#resetPid(pid, assembler)
+    this.reader.buffer = EMPTY_BYTES
+    this.reader.aligned = false
+    this.counters.clear()
+    this.lastPts = null
+  }
+
   #processPacket({ pid, payloadUnitStart, payload, counter, discontinuity }) {
     const assembler = this.pesAssemblers.get(pid)
     if (!assembler) return
@@ -1007,12 +1024,7 @@ export class TsStreamParser {
       this.counters.set(pid, counter)
       if (!discontinuity && counter === previous) return
       if (discontinuity || (previous !== undefined && counter !== ((previous + 1) & 15))) {
-        assembler.active = null
-        if (pid === this.videoPid) {
-          this.videoSplitter = new this.videoSplitter.constructor(this.videoSplitter.onFrame)
-        } else {
-          this.audioSplitter = new AudioFrameSplitter(this.audioSplitter.codec, this.audioSplitter.onFrame)
-        }
+        this.#resetPid(pid, assembler)
         this.onDiscontinuity(pid)
       }
     }

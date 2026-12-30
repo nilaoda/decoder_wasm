@@ -1,5 +1,6 @@
 import { audioCodecs } from '../src/audio-frames.js'
-import { openTsSource } from './source.js'
+import { openLiveTsSource, redactUrl, LiveSourceError } from './live-source.js'
+import { openTsSource, TsSourceError } from './source.js'
 import { TsProbe, TsStreamParser, readFirstPesTiming } from './ts-utils.js'
 import { findSeekKeyframe, readTsDuration, resolveSeek } from './ts-seek.js'
 import { autoAvs2Threads, WasmPlayer } from './wasm-player.js'
@@ -8,7 +9,9 @@ import { createVideoRenderer } from './yuv-renderer.js'
 export { createDecoder, loadDecoder, DecoderError } from '../src/decoder.js'
 export { createAudioRemuxer, isAacTranscodeSupported } from './audio-remuxer.js'
 export { createRemuxAudioLoader } from './remux-loader.js'
-export { TsProbe, TsStreamParser, readFirstPesTiming, openTsSource, findSeekKeyframe, readTsDuration, resolveSeek }
+export { createLiveTsLoader, createLiveRemuxAudioLoader } from './live-loader.js'
+export { openLiveTsSource, redactUrl, LiveSourceError }
+export { TsProbe, TsStreamParser, readFirstPesTiming, openTsSource, TsSourceError, findSeekKeyframe, readTsDuration, resolveSeek }
 export { audioCodecs }
 
 export class UnknownDurationError extends Error {
@@ -128,8 +131,20 @@ export async function createWasmPlayer(options = {}) {
       settings.signal.addEventListener('abort', stop, { once: true, signal: abort })
     }
     try {
-      const next = input?.chunks && input?.probe
-        ? input : await openTsSource(input, { ...config, signal: abort })
+      const fromSource = Boolean(input?.chunks && input?.probe)
+      const liveUrl = config.live === true && !fromSource
+        && (typeof input === 'string' || input instanceof URL)
+      const next = fromSource
+        ? input
+        : liveUrl
+          ? await openLiveTsSource(input, {
+              headers: config.headers,
+              signal: abort,
+              maxProbeBytes: config.maxProbeBytes,
+              reconnect: config.reconnect,
+              onStatus: config.onLiveStatus,
+            })
+          : await openTsSource(input, { ...config, signal: abort })
       abort.throwIfAborted()
       source = next
       source.signal.throwIfAborted()

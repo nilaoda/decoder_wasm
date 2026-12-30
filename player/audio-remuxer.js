@@ -1,6 +1,6 @@
 import { loadDecoder } from '../src/decoder.js'
 import { waitForResult } from './source.js'
-import { TsStreamParser } from './ts-utils.js'
+import { TsPacketReader, TsStreamParser } from './ts-utils.js'
 
 const TS_PACKET_SIZE = 188
 const TS_TIMESTAMP_MOD = 1n << 33n
@@ -311,6 +311,42 @@ function clockPacket(packet, counter) {
   clock[4] = 183
   clock[5] &= 0x90
   return clock
+}
+
+// Feed mpegts.js one program when the input has multiple tracks. Its TS
+// demuxer otherwise chooses PIDs independently of the player's selectors.
+export function createTrackFilter(videoTrack, audioTrack, onData) {
+  const streams = audioTrack ? [videoTrack, audioTrack] : [videoTrack]
+  const program = videoTrack.programNumber || 1
+  const pcrPid = videoTrack.pcrPid ?? videoTrack.pid
+  const pids = new Set(streams.map(track => track.pid))
+  let pmtPid = 0x1000
+  while (pids.has(pmtPid) || pmtPid === pcrPid) pmtPid++
+  let cc = 0
+  let packets = []
+  const reader = new TsPacketReader(() => {}, (packet, pid) => {
+    if (cc === 0 || (pid === 0 && (packet[1] & 0x40))) {
+      packets.push(buildPatPacket(program, pmtPid, cc))
+      packets.push(buildPmtPacket(program, pmtPid, pcrPid, streams, cc))
+      cc++
+    }
+    if (pids.has(pid)) packets.push(packet)
+    else if (pid === pcrPid) {
+      const clock = clockPacket(packet, 0)
+      if (clock) packets.push(clock)
+    }
+  })
+  return {
+    push(chunk) {
+      reader.push(chunk)
+      if (!packets.length) return
+      const output = new Uint8Array(packets.length * TS_PACKET_SIZE)
+      for (const [index, packet] of packets.entries()) output.set(packet, index * TS_PACKET_SIZE)
+      packets = []
+      return onData(output)
+    },
+    close() { packets = [] },
+  }
 }
 
 export async function createAudioRemuxer({

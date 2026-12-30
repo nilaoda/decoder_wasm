@@ -16,7 +16,7 @@ export class LiveBuffer {
     }
     this.preRoll = this.target
     this.bytes = 0
-    this.waitForKey = false
+    this.waitForKey = Boolean(session.hasVideo)
     this.lastVideo = null
     this.lastAudio = null
   }

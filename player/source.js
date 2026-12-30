@@ -2,6 +2,15 @@ import { TsProbe } from './ts-utils.js'
 
 const BLOCK_SIZE = 512 * 1024
 
+export class TsSourceError extends Error {
+  constructor(message, code, { cause, status } = {}) {
+    super(message, cause === undefined ? undefined : { cause })
+    this.name = 'TsSourceError'
+    this.code = code
+    if (status !== undefined) this.status = status
+  }
+}
+
 // A downstream sink or an AudioContext waiting for permission may never settle.
 // Remove the abort listener after each operation, including on long live streams.
 export function waitForResult(result, signal) {
@@ -106,10 +115,16 @@ export async function openTsSource(input, { live, headers, signal, maxProbeBytes
   try {
     if (typeof input === 'string' || input instanceof URL) {
       if (live) {
-        const response = await fetch(input, { headers, signal: cancel, cache: 'no-store' })
+        let response
+        try {
+          response = await fetch(input, { headers, signal: cancel, cache: 'no-store' })
+        } catch (error) {
+          cancel.throwIfAborted()
+          throw new TsSourceError('TS stream connection failed', 'CONNECTION_FAILED', { cause: error })
+        }
         if (!response.ok || !response.body) {
           await response.body?.cancel()
-          throw new Error(`TS stream HTTP ${response.status}`)
+          throw new TsSourceError(`TS stream HTTP ${response.status}`, 'HTTP_ERROR', { status: response.status })
         }
         input = response.body
       } else {

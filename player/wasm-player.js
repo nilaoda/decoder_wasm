@@ -218,6 +218,7 @@ export class WasmPlayer {
       intervalRenderMs: 0,
       intervalRenders: 0,
       wakeVideo: null,
+      unsubscribeSource: null,
     }
     this.active = session
     if (live) {
@@ -314,6 +315,13 @@ export class WasmPlayer {
       onAudio: frame => session.live ? session.live.enqueue(frame, false) : session.audioEsQueue.push(frame),
       onDiscontinuity: session.live ? () => session.live.discontinuity() : undefined,
     })
+    if (source?.subscribe) {
+      session.unsubscribeSource = source.subscribe((event) => {
+        if (session.stopped || event?.type !== 'reconnect') return
+        session.parser?.reset()
+        session.live?.discontinuity()
+      })
+    }
 
     if (session.audioOnly) {
       // Audio-only mode schedules PCM sequentially on the AudioContext clock.
@@ -979,6 +987,8 @@ export class WasmPlayer {
 
   #cleanupSession(session) {
     session.releaseAudioSession?.()
+    session.unsubscribeSource?.()
+    session.unsubscribeSource = null
     session.controller.abort()
     session.wakeVideo?.()
     session.scheduledSources.clear()
