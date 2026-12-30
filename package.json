@@ -31,7 +31,8 @@
     "release": "bash scripts/release.sh",
     "package:sdk": "bash scripts/package-sdk.sh",
     "test:browser": "node --test test/browser.mjs",
-    "demo": "node scripts/serve-demo.mjs"
+    "demo": "node scripts/serve-demo.mjs",
+    "live-proxy": "node scripts/live-proxy.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.66.1"
