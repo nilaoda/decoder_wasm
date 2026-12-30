@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Optional local HTTP proxy for udpxy / MPEG-TS live streams. It forwards a
+// Optional local HTTP proxy for udpxy streams and MPEG-TS recordings. It forwards a
 // single GET stream without buffering and adds CORS headers so an HTTPS demo
 // page can fetch a LAN HTTP stream after the browser grants local network
 // access. Binds to 127.0.0.1 and only allows private/loopback targets by
@@ -68,7 +68,7 @@ function allowedOrigin(origin, options) {
   }
 }
 
-async function openUpstream(target, options, signal, method) {
+async function openUpstream(target, options, signal, method, range) {
   for (let redirect = 0; redirect <= 5; redirect++) {
     if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) {
       throw new Error('Unsupported upstream URL')
@@ -85,7 +85,8 @@ async function openUpstream(target, options, signal, method) {
     const response = await new Promise((resolve, reject) => {
       const request = client.request(target, {
         method,
-        signal, agent: false, headers: { Accept: '*/*' },
+        signal, agent: false,
+        headers: { Accept: '*/*', ...(range ? { Range: range } : {}) },
         lookup(_hostname, opts, done) {
           if (opts.all) done(null, addresses)
           else done(null, addresses[0].address, addresses[0].family)
@@ -108,6 +109,7 @@ function corsHeaders() {
     'Vary': 'Origin',
     'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
     'Access-Control-Allow-Headers': '*',
+    'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges',
     'Access-Control-Allow-Private-Network': 'true',
     'Access-Control-Max-Age': '600',
     'Cache-Control': 'no-store',
@@ -165,28 +167,37 @@ async function handleStream(req, res, options) {
     sendText(res, 400, 'Only http and https targets are supported')
     return
   }
+  const range = req.headers.range
+  if (range && !/^bytes=(?:\d+-\d*|-\d+)$/i.test(range)) {
+    sendText(res, 400, 'Expected a single byte range')
+    return
+  }
   const controller = new AbortController()
   const abort = () => controller.abort()
   res.once('close', abort)
   try {
-    const response = await openUpstream(target, options, controller.signal, req.method)
+    const response = await openUpstream(target, options, controller.signal, req.method, range)
     if (!response) {
       sendText(res, 403, 'Only local/private network targets are allowed')
       return
     }
     const status = response.statusCode
+    for (const name of ['content-range', 'accept-ranges']) {
+      if (response.headers[name]) res.setHeader(name, response.headers[name])
+    }
     if (status < 200 || status >= 300) {
       response.destroy()
       sendText(res, status, `Upstream returned HTTP ${status}`)
       return
     }
+    if (response.headers['content-length']) res.setHeader('Content-Length', response.headers['content-length'])
     res.writeHead(status, { ...corsHeaders(), 'Content-Type': 'video/mp2t' })
     if (req.method === 'HEAD') {
       response.destroy()
       res.end()
       return
     }
-    console.log(`[live-proxy] ${redact(target.href)} -> streaming`)
+    if (!range || range.startsWith('bytes=0-')) console.log(`[live-proxy] ${redact(target.href)} -> streaming`)
     await pipeline(response, res, { signal: controller.signal })
   } catch {
     if (controller.signal.aborted) return
