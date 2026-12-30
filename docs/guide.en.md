@@ -10,11 +10,13 @@ The WASM player prefers WebGPU and falls back to WebGL2 on initialization failur
 
 Press Space to play or pause, the arrow keys to seek five seconds, M to mute and F to toggle fullscreen. The inspector shows track metadata and decoder settings. The performance tab stops playback and runs isolated benchmarks, including a thread comparison for AVS2 on supported devices.
 
+**打开网络流** opens a dialog for continuous HTTP/HTTPS MPEG-TS live streams, including udpxy `/udp/` and `/rtp/` URLs, with single-connection probing, live buffering, status indicators, reconnect and optional AC-3/E-AC-3 to AAC transcoding for MSE. HTTPS pages require CORS and may be subject to mixed-content and local-network permissions; see the [live stream and browser limitation notes](player.md#网络直播与浏览器限制) and the optional `npm run live-proxy` helper for details (Chinese).
+
 ## Installation and offline playback
 
 Open the [online player](https://nilaoda.github.io/decoder_wasm/demo/) or use localhost. In Chrome or Edge, select **安装** in the toolbar or use the browser’s install action. In Safari, use **Add to Dock** on macOS or **Add to Home Screen** on iOS and iPadOS.
 
-Check **运行环境** for **离线资源已就绪** before going offline. The browser caches the player and all nine compressed WASM modules. Local media, file names and playback history stay out of the cache. If the browser clears site data, open the player online again.
+Check **运行环境** for **离线资源已就绪** before going offline. The browser caches the player and all nine compressed WASM modules. Local media, file names, live stream URLs/content and playback history stay out of the cache. If the browser clears site data, open the player online again.
 
 Updates download in the background. When **新版本已就绪** appears, finish playback and close other player windows before selecting **立即更新** to reload. Closing all windows also lets the waiting update activate.
 

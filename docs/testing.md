@@ -18,6 +18,8 @@ node --input-type=module -e "import { createDecoder } from './src/decoder.js'; c
 
 当 FFmpeg 支持 libx264 时，浏览器测试还会生成 H.264 + E-AC-3 录像，通过 HTTP 206 分段读取，检查 mpegts.js 多次自动恢复读取后 AAC 时间戳和缓冲区间是否连续，以及播放能否正常结束。
 
+`test/live.test.mjs` 覆盖连续 HTTP MPEG-TS 直播源的单连接探测重放、响应头超时、主动取消、断流超时重连、轨道变化、HTTP 4xx 终止，以及直通 Loader 换实例后的续读与实时转 AAC Loader。浏览器测试还会启动临时分块 HTTP 直播服务器，验证 WASM 单连接探测播放与断流重连、直播界面状态与地址脱敏、MSE 重封装直播、重建会话后切换原生 AAC 音轨和停止。
+
 ## 准备测试素材
 
 已有 AVS 裸流时，在本地 Shell 设置以下任一环境变量，即可直接运行 `npm test` 和对应基准。变量优先于缓存目录。

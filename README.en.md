@@ -14,7 +14,7 @@ With Node.js 22 or later, run this command from the project root.
 npm run demo
 ```
 
-Open the URL printed in the terminal, drop a TS file with 188-byte packets and select your tracks. The browser reads the file locally.
+Open the URL printed in the terminal, drop a TS file with 188-byte packets and select your tracks. The browser reads the file locally. Use **打开网络流** to play continuous HTTP/HTTPS MPEG-TS live streams such as udpxy; see [browser limits and the optional local proxy](docs/player.md#网络直播与浏览器限制) (Chinese).
 
 The demo server enables cross-origin isolation for multithreaded AVS2. HEVC playback requires browser and OS support through MSE. The player can transcode AC-3 and E-AC-3 to stereo AAC in real time.
 

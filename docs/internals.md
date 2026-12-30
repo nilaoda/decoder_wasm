@@ -35,6 +35,7 @@ coi-sw.js              Service Worker：跨源隔离、离线资源与版本更�
 player/
   index.js / index.d.ts 浏览器 SDK 入口和类型声明
   source.js             HTTP、Range、Blob 和顺序流输入
+  live-source.js        可重连 HTTP(S) 直播源、探测复用、退避与 URL 脱敏
   live-buffer.js        直播队列与时间轴恢复
   audio-remuxer.js      独立 TS 音频转码器
   playback-audio.js     Web Audio 上下文与媒体播放会话管理
@@ -43,18 +44,20 @@ player/
   decoder-client.js     主线程 RPC 客户端
   wasm-player.js        WASM 播放引擎（WebAudio 时钟 + 视频队列，支持仅音频）
   remux-loader.js       mpegts.js 音频转码重封装 loader（AC-3/E-AC-3 → AAC，流式重写 TS）
+  live-loader.js        mpegts.js 连续流 loader（直通 / 实时转 AAC 重封装、缓冲背压与历史重放）
   ts-seek.js            TS 首尾 PCR 时长计算与视频关键帧定位（seek 用）
   yuv-renderer.js       渲染后端选择与 WebGL2 回退
   webgpu-renderer.js    WebGPU YUV420P 8/10-bit 渲染、去隔行与 HLG/PQ 转换
 demo/
-  index.html            拖放 TS 文件播放 + 纯解码性能测试演示页
+  index.html            拖放 TS 文件 / 网络直播 + 纯解码性能测试演示页
   coi-serviceworker.js  注册 Service Worker，处理安装、离线状态和更新提示
   manifest.webmanifest  应用名称、图标、启动地址与独立窗口配置
-  demo.js               播放控制与轨道选择
+  demo.js               播放控制、轨道选择与直播会话管理
   demo-ui.js / demo.css 界面渲染、文件选择与样式
   appearance.js         主题与拖放区波形
   controls.js           播放控件、音量及键盘快捷键
   monitor.js            媒体信息、实时性能与线程对比
+  live-dialog.js        网络流地址弹窗与错误说明
   fullscreen.js         全屏交互与控件自动隐藏
   hybrid-audio-player.js  mpegts.js 视频 + WASM AC-3/E-AC-3 混合播放回退引擎
   mpegts-file-loader.js mpegts.js 的本地 File 分片 customLoader
@@ -70,6 +73,7 @@ scripts/
   build-*.sh            各模块构建脚本（含 AVS2 单线程变体）
   prepare-fixtures.sh   从用户提供的样片抽取测试用 ES/PCM/YUV
   serve-demo.mjs        带 COOP/COEP 头的本地演示服务器
+  live-proxy.mjs        可选本地 CORS 直播代理（仅回环监听与私网目标）
   benchmark*.mjs        基准脚本
   decode-worker.mjs     Worker 基准子脚本
 test/                  Node 内置测试
@@ -114,6 +118,14 @@ WebGPU 播放 10-bit AVS2 4:2:0 时，Worker 使用 WASM SIMD 将每个 2×2 亮
 - **非参考帧过滤（最终回退方案）**：样片中 4K50 每 4 帧为 F、参考 B、非参考 B、非参考 B；解析序列头 RPS 和图像头 `refered_by_others` 位后，仅解码参考帧（I/F/参考 B）即可得到每 2 个显示帧保留 1 个的均匀 25 fps 输出，且参考帧 MD5 与完整解码完全一致。252 帧样片原始解码 7.38 s（34.1 fps），仅参考帧解码 4.76 s（输入等效 53.0 fps），在 288 MB 堆内存下即可单线程实时输出 25 fps，无需 GOP 缓冲；代价是 4K50 降到 25 fps。
 - 测试样片的序列头（0xB0）每 50 帧（约 1 秒）出现一次，每个 GOP 以序列头+帧内图像开始。验证了用全新的单线程解码器逐个 GOP 独立解码，输出与完整顺序解码逐帧 MD5 完全一致（GOP 之间无跨 GOP 参考）。
 - 使用独立单线程 WASM 实例的 worker 池按 GOP 并行（Node `worker_threads` 实测，252 帧/5 个完整 GOP）：1 worker 34.2 fps，2 workers 55.6 fps，3 workers 79.9 fps，4 workers 72.4 fps（任务数/负载不均）。聚合吞吐可超过 50 fps，但 GOP 并行播放需要预缓冲解码帧（理论最小约 16 帧 ≈ 400 MB + 两个单线程实例各约 288 MB，总约 1 GB；整 GOP 约 1.25 GB），因此不接入播放器；适合离线/批量解码。
+
+### 网络直播与重连
+
+- `player/live-source.js` 的 `openLiveTsSource` 每次连接只创建一个 `openTsSource`：同一个 HTTP 请求先完成 PAT/PMT 探测，探测阶段读到的字节保存在 `pending` 中并在 `chunks()` 开头重放，随后继续读取同一响应。每条连接有独立的 `AbortController`，读取下一块时以 `stallTimeout` 竞争超时，超时或连接结束后关闭该连接并按 `minDelay / factor / maxDelay` 的指数退避重开；连接持续超过 3 秒后重置退避计数。重连时重新探测并比较音视频轨道签名，变化时抛出 `LIVE_TRACKS_CHANGED`。
+- WASM 路径由 `WasmPlayer` 订阅源的 `reconnect` 事件：调用 `TsStreamParser.reset()` 清空 PES/ES 拆帧与连续性计数器，再由 `LiveBuffer.discontinuity()` 清空待解码队列、显示队列和音频调度，等待关键帧并重建时间轴。直播初始化时 `LiveBuffer.waitForKey` 默认开启，因此从非关键帧位置接入也不会吐出损坏画面。重连后解码 Worker 在代际变化时重置。
+- MSE 路径使用 `player/live-loader.js` 的 `createLiveTsLoader` / `createLiveRemuxAudioLoader`。Loader 也维护带偏移的输出历史（上限 4 MiB）和可暂停的读取门：mpegts.js 在 MSE `SourceBuffer` 满时暂停并重新 `open(range)`，Loader 从历史重放所需字节，并以 `getBufferedAhead()` 在约 3 秒超前时暂停拉取源数据。重封装 Loader 直接复用 `createAudioRemuxer` 的输出回调，将其写入同一历史缓冲。传给 mpegts.js 的数据必须是独立 `ArrayBuffer`（不能是共享缓冲的视图）。
+- 演示页对 MSE 直播关闭源内置重连（`setReconnect(false)`）：连接结束或网络错误会作为 `liveCode` 抛给播放器，页面停止旧播放器并显示「重连中」，按 500 ms 起、最高 5 秒的退避重新连接、探测并创建全新的 mpegts.js 实例，避免跨断流时间戳跳变污染 MSE 时间轴。播放中若仍有数据到达但 `currentTime` 约 6 秒未推进，看门狗也会触发同样的重建流程。停止按钮会立即清除重连定时器并关闭源与播放器。
+- URL 显示与错误信息统一使用 `redactUrl()` 遮蔽查询参数值和片段；代理脚本独立实现相同规则并限制目标为私网/回环地址。
 
 ### FFmpeg 裁剪范围
 
