@@ -20,6 +20,8 @@ Open the URL printed in the terminal, drop a TS file with 188-byte packets and s
 
 The demo server enables cross-origin isolation for multithreaded AVS2. HEVC playback requires browser and OS support through MSE. The player can transcode AC-3 and E-AC-3 to stereo AAC in real time.
 
+**iOS Safari** — Open the player over HTTPS, even on a LAN. Some versions of Safari may apply Enhanced Security to HTTP pages and restrict just-in-time compilation (JIT). This can slow down single-threaded WebAssembly decoding even when the video is already in memory. In one iPhone test, the same 1080i H.264 clip decoded at 3.4 fps over HTTP and 114.2 fps over HTTPS, including frame copies. [WebKit HTTP policy](https://github.com/WebKit/WebKit/commit/389048b3fa78d076fdf31b5705dd43b088882a32)
+
 ## Performance
 
 Codec throughput on Apple M4 with Node.js 22.21.0. Browser playback also involves demuxing, synchronization and rendering.

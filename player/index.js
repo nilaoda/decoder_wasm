@@ -43,6 +43,15 @@ export async function createWasmPlayer(options = {}) {
   let source = null
   let controller = null
   let renderer = null
+  let canvasLimit
+  function setCanvasLimit(maxWidth) {
+    if (maxWidth !== Infinity && !(Number.isSafeInteger(maxWidth) && maxWidth > 0)) {
+      throw new RangeError('Expected a positive canvas width or Infinity')
+    }
+    canvasLimit = maxWidth
+    renderer?.setCanvasLimit(maxWidth)
+  }
+  if (options.canvasLimit !== undefined) setCanvasLimit(options.canvasLimit)
   let destroyed = false
   let params = null
   let volume = 1
@@ -105,6 +114,7 @@ export async function createWasmPlayer(options = {}) {
       }
       renderer = next
       engine.renderer = renderer
+      if (canvasLimit !== undefined) renderer.setCanvasLimit(canvasLimit)
     }
     const threads = config.threads === 'auto' || config.threads == null
       ? autoAvs2Threads() : config.threads
@@ -236,7 +246,7 @@ export async function createWasmPlayer(options = {}) {
     throw error
   }
   return {
-    open, play, stop, destroy, seek,
+    open, play, stop, destroy, seek, setCanvasLimit,
     seekBytes: offset => seek(offset, true),
     pause: () => engine.setPaused(true),
     setDeinterlace: mode => engine.setDeinterlace(mode),

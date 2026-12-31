@@ -282,6 +282,37 @@ test('Packed AVS2 matches padded planar YUV at native and reduced canvas sizes',
   assert.deepEqual(result, [true, true, true])
 })
 
+test('SDK canvas limits apply on open and redraw a paused frame', async t => {
+  const ts = execFileSync(process.env.FFMPEG_BIN || 'ffmpeg', [
+    '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=25',
+    '-t', '2', '-c:v', 'mpeg2video', '-f', 'mpegts', 'pipe:1',
+  ])
+  const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
+  await page.goto(url)
+  const sizes = await page.evaluate(async bytes => {
+    const { createPlayer } = await import('../player/index.js')
+    const canvas = document.createElement('canvas')
+    const size = () => [canvas.width, canvas.height]
+    const player = await createPlayer({ canvas, canvasLimit: 128, renderBackend: 'webgl2' })
+    try {
+      await player.open(new Blob([new Uint8Array(bytes)]))
+      await player.play()
+      for (let i = 0; i < 120 && canvas.width === 300; i++) {
+        await new Promise(requestAnimationFrame)
+      }
+      player.pause()
+      const initial = size()
+      player.setCanvasLimit(64)
+      const reduced = size()
+      player.setCanvasLimit(Infinity)
+      return [initial, reduced, size()]
+    } finally {
+      player.destroy()
+    }
+  }, [...ts])
+  assert.deepEqual(sizes, [[96, 72], [48, 36], [160, 120]])
+})
+
 test('Default video backend falls back when WebGPU has no adapter', async t => {
   const { page, url } = await openDemo(t, { serviceWorkers: 'block' })
   await page.goto(url)

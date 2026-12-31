@@ -287,6 +287,8 @@ export interface PlayOptions extends SourceOptions {
 }
 export interface PlayerOptions extends PlayOptions {
   canvas?: HTMLCanvasElement
+  /** Fit within a 16:9 box of this width in pixels. Infinity uses source resolution. */
+  canvasLimit?: number
   renderBackend?: 'webgl2' | 'webgpu'
   source?: TsInput | TsSource
   workerUrl?: string | URL
@@ -319,6 +321,8 @@ export interface Player {
   setVolume(volume: number): void
   setMuted(muted: boolean): void
   setAudioOffsetMs(ms: number): void
+  /** Accepts a positive integer or Infinity. Redraws the last frame when paused. */
+  setCanvasLimit(maxWidth: number): void
   setDeinterlace(mode: Deinterlace): Deinterlace
   setSmoothing(mode: Smoothing): Smoothing
 }

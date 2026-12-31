@@ -46,6 +46,19 @@ npm run demo
 - **WebGPU 与跨源隔离**：WebGPU 仅安全上下文可用（HTTPS 或 `localhost`）。`http://` 局域网地址下自动回退 WebGL2，AVS2 降为单线程。GitHub Pages 的 `coi-sw.js` 只对白名单静态资源补充 COOP/COEP 并离线缓存；直播请求不经过该路径，不会写入缓存，因此 PWA 离线时无法播放直播。
 - **失败提示**：播放器区分无效地址、HTTP 401/403/404/5xx、探测超时、无法识别轨道、断流超时和重连状态，并针对 HTTPS 页面访问 HTTP 地址提示混合内容、本地网络权限或 CORS 原因。浏览器自身的网络错误日志（如 DevTools 控制台中的完整 URL）由浏览器输出，页面无法控制。
 
+### iOS Safari 软解性能
+
+通过局域网 IP 访问播放器时，优先使用 HTTPS。部分 Safari 版本可能对 HTTP 导航启用增强安全模式，限制即时编译（JIT）。即使样片已全部载入内存，单线程 WASM 解码也可能跟不上实时播放。[WebKit 的 HTTP 策略](https://github.com/WebKit/WebKit/commit/389048b3fa78d076fdf31b5705dd43b088882a32) · [增强安全模式下的 JIT 策略变更](https://github.com/WebKit/WebKit/commit/49933984b91ea9c3c959b92a5baef796b1bbbe3e)
+
+一次 iPhone Safari 对照测试使用 SDK 0.3.1、同一段 1080i H.264 + MP2 录像和 WebGL2。HTTP 和 HTTPS 下均未启用跨源隔离。
+
+| 页面访问方式 | 单线程视频解码（含帧拷贝） | 预载播放时的渲染速度 |
+| --- | ---: | ---: |
+| 局域网 HTTP | 3.4 fps | 3.3 场/s |
+| 局域网 HTTPS | 114.2 fps | 49.6 场/s |
+
+遇到类似卡顿时，可在 Safari 地址栏直接打开 HTTPS 页面，用同一个本地 TS 文件运行「解码性能测试」对比。具体表现取决于系统版本和访问方式，`isSecureContext` 只能反映页面的安全上下文，无法确认 JIT 状态。
+
 ### 可选本地代理
 
 udpxy 不返回 CORS，或公网 HTTPS 页面无法直接读取局域网 HTTP 流时，可运行仓库内的轻量代理：
